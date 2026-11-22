@@ -35,7 +35,9 @@ export function officialTierToScore(officialTier: string | null): number {
 // v2(2026-09-28): "현재 internal_mmr에 섞기" 방식에서 "기록 전체 재합산" 방식으로 변경.
 // v3(2026-11-19): 라인 MMR 공식 변경(calculatePositionMmr) — 서버 시작 시
 // backfillOutdatedMmr가 v3 미만 계정의 internal_mmr/라인 MMR을 DB 기록만으로 다시 계산함.
-export const CURRENT_MMR_VERSION = 3;
+// v4(2026-11-23): 안 해본 라인 페널티를 판수 비례로 줄이던 걸 POSITION_FAMILIAR_GAMES판에서
+// 0이 되도록 변경 — v3에선 주력 라인도 대부분 전체 MMR보다 낮게 나왔음.
+export const CURRENT_MMR_VERSION = 4;
 
 // 라이엇 공식 티어가 internal_mmr 출발점(1000)을 얼마나 끌어당기는지. 0.2면
 // 챌린저(3900)는 1580, 아이언 IV(0)는 800에서 출발.
@@ -86,10 +88,13 @@ const POSITION_PRIOR_GAMES = 10;
 // 실제로는 ±40 안쪽으로만 움직여서 라인 순위가 사실상 전체 MMR 순위였음.
 const POSITION_WIN_RATE_SWING = 400;
 // 그 라인을 거의 안 해본 사람의 출발점을 전체 MMR보다 이만큼 낮춤. 판수가 쌓일수록
-// (1 - 가중치)만큼만 남아서 사라짐 — 1판 -136, 10판 -75, 30판 -38.
+// 선형으로 줄어서 POSITION_FAMILIAR_GAMES판부터는 0 — 1판 -143, 10판 -75, 20판 이상 0.
 // 이게 없으면 1~2판만 해본 라인도 "본인 평균 실력"으로 취급돼서, 전체 MMR이 높은
 // 사람이 1판 0%인 라인에서도 그 라인 주력들보다 위에 올라왔음(2026-11-18 지적).
+// v3은 페널티를 (1 - 가중치)만큼 남겨서 30판 -38, 90판 -15처럼 끝까지 안 사라졌고,
+// 그 탓에 주력 라인 50%인 사람도 라인 MMR이 전체 MMR보다 낮게 나왔음(2026-11-23 수정).
 const POSITION_UNFAMILIAR_PENALTY = 150;
+const POSITION_FAMILIAR_GAMES = 20;
 
 export interface PositionMmrInputs {
   // 이 계정의 internal_mmr — 라인 MMR은 여기서 라인 숙련도만큼 위아래로 움직임
@@ -101,9 +106,18 @@ export interface PositionMmrInputs {
 
 // 기능명세서: "라인별 티어선정". 그 라인 기록이 많을수록 그 라인 성적(승률 +
 // 퍼포먼스)을 많이 반영하고, 적을수록 "숙련도 모름" 페널티 쪽으로 당김.
+// 주력 라인에서 승률 50%·퍼포먼스 0이면 전체 MMR과 같아짐.
 export function calculatePositionMmr(inputs: PositionMmrInputs): number {
   const games = Math.max(inputs.gamesPlayed, 0);
   const weight = games / (games + POSITION_PRIOR_GAMES);
   const lineSkill = (inputs.winRate - 0.5) * POSITION_WIN_RATE_SWING + inputs.avgPerformanceScore;
-  return Math.round(inputs.baselineMmr + weight * lineSkill - (1 - weight) * POSITION_UNFAMILIAR_PENALTY);
+  const penalty = POSITION_UNFAMILIAR_PENALTY * Math.max(0, 1 - games / POSITION_FAMILIAR_GAMES);
+  return Math.round(inputs.baselineMmr + weight * lineSkill - penalty);
+}
+
+// 다른 라인 기록은 있는데 이 라인은 0판일 때의 라인 MMR(전체 MMR - 150).
+// user_position_stats에 행이 없다고 전체 MMR로 폴백하면, 0판 라인이 1판 해본
+// 라인보다 높게 잡히는 역전이 생김(2026-11-23 수정).
+export function unplayedPositionMmr(baselineMmr: number): number {
+  return calculatePositionMmr({ baselineMmr, gamesPlayed: 0, winRate: 0.5, avgPerformanceScore: 0 });
 }

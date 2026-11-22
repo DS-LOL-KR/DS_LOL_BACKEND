@@ -701,7 +701,7 @@ export async function backfillOutdatedMmr(): Promise<{ updated: number; failed: 
           data: { internalMmr, mmrVersion: CURRENT_MMR_VERSION },
         });
         await recomputePositionStats(stat.gameAccountId, tx);
-      });
+      }, { timeout: 20_000 });
       updated += 1;
     } catch (err) {
       failed += 1;

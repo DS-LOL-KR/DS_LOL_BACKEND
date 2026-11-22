@@ -3,6 +3,7 @@ import {
   calculateInternalMmr,
   calculatePositionMmr,
   officialTierToScore,
+  unplayedPositionMmr,
   performanceScoreToMmrDelta,
 } from "../src/lib/mmr"; // 테스트 대상 MMR 공식
 
@@ -71,9 +72,19 @@ describe("calculatePositionMmr", () => {
     expect(line(8, 0.75)).toBeGreaterThan(line(1, 1));
   });
 
-  it("lets a long 50% record approach the overall MMR", () => {
-    expect(line(90, 0.5)).toBeGreaterThan(980);
-    expect(line(90, 0.5)).toBeLessThanOrEqual(1000);
+  it("puts a main line with a 50% record exactly at the overall MMR", () => {
+    // v3에선 페널티가 끝까지 남아 30판 50%도 -38이었음
+    expect(line(20, 0.5)).toBe(1000);
+    expect(line(30, 0.5)).toBe(1000);
+    expect(line(90, 0.5)).toBe(1000);
+    expect(line(30, 0.6)).toBeGreaterThan(1000);
+  });
+
+  it("never ranks an unplayed line above a line played once", () => {
+    expect(unplayedPositionMmr(1000)).toBe(850);
+    expect(unplayedPositionMmr(1000)).toBeLessThan(line(1, 1));
+    // 1판 지면 0판보다 약간 아래(-11)까지만 — 예전 폴백처럼 150 가까이 벌어지지 않음
+    expect(Math.abs(unplayedPositionMmr(1000) - line(1, 0))).toBeLessThan(20);
   });
 
   it("moves meaningfully with win rate once there is a real sample", () => {
@@ -82,9 +93,9 @@ describe("calculatePositionMmr", () => {
 
   it("matches the ADC example from the production data", () => {
     // 플래티넘 4판 25%는 여전히 브론즈 6판 83%보다 위(전체 MMR 차이 195), 1판 0%는 아래
-    expect(line(4, 0.25, 1254)).toBe(1118);
-    expect(line(6, 0.83, 1059)).toBe(1015);
-    expect(line(8, 0.75, 1048)).toBe(1009);
-    expect(line(1, 0, 1139)).toBe(984);
+    expect(line(4, 0.25, 1254)).toBe(1105);
+    expect(line(6, 0.83, 1059)).toBe(1004);
+    expect(line(8, 0.75, 1048)).toBe(1002);
+    expect(line(1, 0, 1139)).toBe(978);
   });
 });
