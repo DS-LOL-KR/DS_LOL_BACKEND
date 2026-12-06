@@ -5,6 +5,7 @@ import {
   officialTierToScore,
   unplayedPositionMmr,
   performanceScoreToMmrDelta,
+  summarizePositionGames,
 } from "../src/lib/mmr"; // 테스트 대상 MMR 공식
 
 const noHistory = { mannerScore: 3.5, customMatchMmrChangeSum: 0, performanceMmrDeltaSum: 0 };
@@ -97,5 +98,41 @@ describe("calculatePositionMmr", () => {
     expect(line(6, 0.83, 1059)).toBe(1004);
     expect(line(8, 0.75, 1048)).toBe(1002);
     expect(line(1, 0, 1139)).toBe(978);
+  });
+});
+
+describe("summarizePositionGames (솔랭 + 내전 라인 기록 합산)", () => {
+  const riot = (win: boolean, performanceScore: number | null) => ({ win, performanceScore });
+  const custom = (win: boolean) => ({ win, performanceScore: null });
+
+  it("returns zero games for an empty record", () => {
+    expect(summarizePositionGames([])).toEqual({ gamesPlayed: 0, winRate: 0, avgPerformanceScore: 0 });
+  });
+
+  it("counts custom games in games/win rate but not in average performance", () => {
+    const summary = summarizePositionGames([riot(true, 20), riot(false, -10), custom(true), custom(true)]);
+    expect(summary.gamesPlayed).toBe(4);
+    expect(summary.winRate).toBe(0.75);
+    expect(summary.avgPerformanceScore).toBe(5);
+  });
+
+  it("makes a line won in custom matches rank above an unplayed line", () => {
+    const s = summarizePositionGames([custom(true)]);
+    expect(calculatePositionMmr({ baselineMmr: 1200, ...s })).toBeGreaterThan(unplayedPositionMmr(1200));
+  });
+
+  it("moves only the line that was played in custom matches", () => {
+    const solo = [riot(true, 0), riot(false, 0), riot(true, 0), riot(false, 0)];
+    const before = calculatePositionMmr({ baselineMmr: 1200, ...summarizePositionGames(solo) });
+    const afterWins = calculatePositionMmr({
+      baselineMmr: 1200,
+      ...summarizePositionGames([...solo, custom(true), custom(true)]),
+    });
+    const afterLosses = calculatePositionMmr({
+      baselineMmr: 1200,
+      ...summarizePositionGames([...solo, custom(false), custom(false)]),
+    });
+    expect(afterWins).toBeGreaterThan(before);
+    expect(afterLosses).toBeLessThan(afterWins);
   });
 });

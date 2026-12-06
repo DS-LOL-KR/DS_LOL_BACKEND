@@ -37,7 +37,9 @@ export function officialTierToScore(officialTier: string | null): number {
 // backfillOutdatedMmr가 v3 미만 계정의 internal_mmr/라인 MMR을 DB 기록만으로 다시 계산함.
 // v4(2026-11-23): 안 해본 라인 페널티를 판수 비례로 줄이던 걸 POSITION_FAMILIAR_GAMES판에서
 // 0이 되도록 변경 — v3에선 주력 라인도 대부분 전체 MMR보다 낮게 나왔음.
-export const CURRENT_MMR_VERSION = 4;
+// v5(2026-12-06): 내전에서 맡은 라인(assigned_position)의 승패도 그 라인 기록(판수/승률)에
+// 포함 — 예전엔 내전 결과가 전체 MMR로만 들어가서 모든 라인이 똑같이 움직였음.
+export const CURRENT_MMR_VERSION = 5;
 
 // 라이엇 공식 티어가 internal_mmr 출발점(1000)을 얼마나 끌어당기는지. 0.2면
 // 챌린저(3900)는 1580, 아이언 IV(0)는 800에서 출발.
@@ -120,4 +122,26 @@ export function calculatePositionMmr(inputs: PositionMmrInputs): number {
 // 라인보다 높게 잡히는 역전이 생김(2026-11-23 수정).
 export function unplayedPositionMmr(baselineMmr: number): number {
   return calculatePositionMmr({ baselineMmr, gamesPlayed: 0, winRate: 0.5, avgPerformanceScore: 0 });
+}
+
+// 라인 기록 한 판. 라이엇 매치는 performanceScore가 있고(못 구하면 null), 내전은 라인전
+// 상대 지표가 없어서 항상 null — 승패만 승률/판수에 들어가고 평균 퍼포먼스에선 빠짐.
+export interface PositionGameRecord {
+  win: boolean;
+  performanceScore: number | null;
+}
+
+// calculatePositionMmr 입력 중 기록에서 나오는 값(판수/승률/평균 퍼포먼스)을 집계.
+// recomputePositionStats가 라이엇 매치 + 내전 판을 한 목록으로 합쳐서 넘김.
+export function summarizePositionGames(games: PositionGameRecord[]): {
+  gamesPlayed: number;
+  winRate: number;
+  avgPerformanceScore: number;
+} {
+  if (games.length === 0) return { gamesPlayed: 0, winRate: 0, avgPerformanceScore: 0 };
+  const wins = games.filter((g) => g.win).length;
+  const scored = games.filter((g) => g.performanceScore !== null);
+  const avgPerformanceScore =
+    scored.length > 0 ? scored.reduce((sum, g) => sum + (g.performanceScore ?? 0), 0) / scored.length : 0;
+  return { gamesPlayed: games.length, winRate: wins / games.length, avgPerformanceScore };
 }
