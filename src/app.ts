@@ -44,13 +44,22 @@ export function createApp(): Application {
   // helmet의 기본 Cross-Origin-Resource-Policy가 "same-origin"이라, 프론트엔드
   // (CORS_ORIGIN, 다른 포트)에서 <img src="...">로 이 파일을 불러오면 브라우저가
   // 차단함 — 이 경로에서만 cross-origin으로 허용하도록 헤더를 덮어씀.
+  // 이 경로는 이미지 파일만 서빙하는 곳이라, 혹시 이미지가 아닌 파일이 섞여 들어와도
+  // 브라우저가 페이지/스크립트로 실행하지 못하게 CSP를 가장 엄격하게(sandbox) 덮어씀 —
+  // api 도메인과 같은 출처라 여기서 스크립트가 돌면 로그인 쿠키로 API를 호출할 수
+  // 있기 때문(2026-12-04). 이미지 확장자가 아닌 파일은 아예 404.
   app.use(
     "/uploads",
-    (_req: Request, res: Response, next: NextFunction) => {
+    (req: Request, res: Response, next: NextFunction) => {
+      if (!/\.(jpe?g|png|webp)$/i.test(req.path)) {
+        next(new AppError(404, "Not found"));
+        return;
+      }
       res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
       next();
     },
-    express.static(path.join(process.cwd(), "uploads")),
+    express.static(path.join(process.cwd(), "uploads"), { dotfiles: "deny", index: false }),
   );
 
   // Base URL: /api (API 명세서 상단 명시)

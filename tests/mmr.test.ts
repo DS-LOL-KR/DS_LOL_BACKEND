@@ -3,7 +3,9 @@ import {
   calculateInternalMmr,
   calculatePositionMmr,
   officialTierToScore,
+  unplayedPositionMmr,
   performanceScoreToMmrDelta,
+  summarizePositionGames,
 } from "../src/lib/mmr"; // 테스트 대상 MMR 공식
 
 const noHistory = { mannerScore: 3.5, customMatchMmrChangeSum: 0, performanceMmrDeltaSum: 0 };
@@ -71,9 +73,19 @@ describe("calculatePositionMmr", () => {
     expect(line(8, 0.75)).toBeGreaterThan(line(1, 1));
   });
 
-  it("lets a long 50% record approach the overall MMR", () => {
-    expect(line(90, 0.5)).toBeGreaterThan(980);
-    expect(line(90, 0.5)).toBeLessThanOrEqual(1000);
+  it("puts a main line with a 50% record exactly at the overall MMR", () => {
+    // v3에선 페널티가 끝까지 남아 30판 50%도 -38이었음
+    expect(line(20, 0.5)).toBe(1000);
+    expect(line(30, 0.5)).toBe(1000);
+    expect(line(90, 0.5)).toBe(1000);
+    expect(line(30, 0.6)).toBeGreaterThan(1000);
+  });
+
+  it("never ranks an unplayed line above a line played once", () => {
+    expect(unplayedPositionMmr(1000)).toBe(850);
+    expect(unplayedPositionMmr(1000)).toBeLessThan(line(1, 1));
+    // 1판 지면 0판보다 약간 아래(-11)까지만 — 예전 폴백처럼 150 가까이 벌어지지 않음
+    expect(Math.abs(unplayedPositionMmr(1000) - line(1, 0))).toBeLessThan(20);
   });
 
   it("moves meaningfully with win rate once there is a real sample", () => {
@@ -82,9 +94,45 @@ describe("calculatePositionMmr", () => {
 
   it("matches the ADC example from the production data", () => {
     // 플래티넘 4판 25%는 여전히 브론즈 6판 83%보다 위(전체 MMR 차이 195), 1판 0%는 아래
-    expect(line(4, 0.25, 1254)).toBe(1118);
-    expect(line(6, 0.83, 1059)).toBe(1015);
-    expect(line(8, 0.75, 1048)).toBe(1009);
-    expect(line(1, 0, 1139)).toBe(984);
+    expect(line(4, 0.25, 1254)).toBe(1105);
+    expect(line(6, 0.83, 1059)).toBe(1004);
+    expect(line(8, 0.75, 1048)).toBe(1002);
+    expect(line(1, 0, 1139)).toBe(978);
+  });
+});
+
+describe("summarizePositionGames (솔랭 + 내전 라인 기록 합산)", () => {
+  const riot = (win: boolean, performanceScore: number | null) => ({ win, performanceScore });
+  const custom = (win: boolean) => ({ win, performanceScore: null });
+
+  it("returns zero games for an empty record", () => {
+    expect(summarizePositionGames([])).toEqual({ gamesPlayed: 0, winRate: 0, avgPerformanceScore: 0 });
+  });
+
+  it("counts custom games in games/win rate but not in average performance", () => {
+    const summary = summarizePositionGames([riot(true, 20), riot(false, -10), custom(true), custom(true)]);
+    expect(summary.gamesPlayed).toBe(4);
+    expect(summary.winRate).toBe(0.75);
+    expect(summary.avgPerformanceScore).toBe(5);
+  });
+
+  it("makes a line won in custom matches rank above an unplayed line", () => {
+    const s = summarizePositionGames([custom(true)]);
+    expect(calculatePositionMmr({ baselineMmr: 1200, ...s })).toBeGreaterThan(unplayedPositionMmr(1200));
+  });
+
+  it("moves only the line that was played in custom matches", () => {
+    const solo = [riot(true, 0), riot(false, 0), riot(true, 0), riot(false, 0)];
+    const before = calculatePositionMmr({ baselineMmr: 1200, ...summarizePositionGames(solo) });
+    const afterWins = calculatePositionMmr({
+      baselineMmr: 1200,
+      ...summarizePositionGames([...solo, custom(true), custom(true)]),
+    });
+    const afterLosses = calculatePositionMmr({
+      baselineMmr: 1200,
+      ...summarizePositionGames([...solo, custom(false), custom(false)]),
+    });
+    expect(afterWins).toBeGreaterThan(before);
+    expect(afterLosses).toBeLessThan(afterWins);
   });
 });
