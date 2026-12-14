@@ -269,6 +269,11 @@ model CustomMatch {
   winningTeam  Team?        @map("winning_team")
   // 디스코드 /내전모집으로 만든 내전의 모집 인원(예: 10, 6). 웹에서 만든 내전은 null.
   recruitSize  Int?         @map("recruit_size")
+  // 이 내전을 보여주는 디스코드 메시지(모집 메시지 → 팀 카드 → 결과 카드로 같은 메시지가 바뀜).
+  // 웹에서 팀/결과를 바꾸거나 내전을 지우면 봇이 이 메시지를 직접 고쳐서, 디스코드에 예전 팀이
+  // 남아 그걸 보고 결과를 누르는 일을 막음(2026-12-14). 웹에서만 만든 내전은 null.
+  discordChannelId String? @map("discord_channel_id")
+  discordMessageId String? @map("discord_message_id")
   createdAt    DateTime     @default(now()) @map("created_at")
 
   group        Group                    @relation(fields: [groupId], references: [id])

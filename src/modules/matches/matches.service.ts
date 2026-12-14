@@ -36,7 +36,7 @@ async function findGroupOrThrow(groupId: number) {
 // 늦어지지 않게 함 — sendDiscordNotification 자체도 내부에서 실패를 삼킴.
 // 호출부가 void로 부르기 때문에 여기서 던지면 unhandled rejection이 돼서 Node가 프로세스를
 // 종료함 — 웹후크 URL 조회(DB)까지 통째로 감싸서 알림 실패가 서버를 못 죽이게 함(2026-12-14).
-async function notifyGroupDiscord(groupId: number, embed: DiscordEmbed): Promise<void> {
+export async function notifyGroupDiscord(groupId: number, embed: DiscordEmbed): Promise<void> {
   try {
     const group = await prisma.group.findUnique({
       where: { id: groupId },

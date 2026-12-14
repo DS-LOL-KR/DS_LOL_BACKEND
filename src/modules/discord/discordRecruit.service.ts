@@ -83,7 +83,7 @@ export function buildRecruitEmbed(
   };
 }
 
-async function renderRecruitMessage(matchId: number): Promise<DiscordInteractionResponse["data"]> {
+export async function renderRecruitMessage(matchId: number): Promise<DiscordInteractionResponse["data"]> {
   const match = await prisma.customMatch.findUniqueOrThrow({
     where: { id: matchId },
     include: {

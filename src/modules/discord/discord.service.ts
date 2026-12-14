@@ -61,7 +61,9 @@ export function buildDiscordBotInviteUrl(groupId: number): string {
     scope: "bot applications.commands",
     // 슬래시 명령어 응답은 인터랙션 응답 자체로 처리돼서 봇에 채널 권한이 따로
     // 필요 없음 — 최소 권한(0)으로 초대.
-    permissions: "0",
+    // 채널 보기 + 메시지 보내기 + 링크 임베드 + 메시지 기록 보기 — 웹에서 바뀐 내전 카드를 봇이 직접
+    // 고치려면 그 채널을 볼 수 있어야 함(2026-12-14, 예전엔 0이라 버튼 응답만 가능했음)
+    permissions: "84992",
     redirect_uri: env.DISCORD_OAUTH_REDIRECT_URI,
     response_type: "code",
     state,

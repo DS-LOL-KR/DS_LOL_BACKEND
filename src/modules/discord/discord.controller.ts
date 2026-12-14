@@ -14,6 +14,7 @@ import {
 import { DEFAULT_RECRUIT_SIZE, handleRecruitButton, startRecruit } from "./discordRecruit.service"; // /내전모집 + 모집 버튼
 import { handleMatchButton, handleRateInteraction } from "./discordMatch.service"; // 팀·결과 카드 버튼 + 매너 평가
 import { respondWithinDeadline } from "./discordDeferred"; // 3초 제한 안전장치(늦으면 미뤘다가 전달)
+import { trackCard } from "./discordCardSync"; // 응답이 내전 카드면 메시지 위치 기록(웹에서 바뀌면 봇이 고침)
 import {
   DISCORD_EPHEMERAL_FLAG,
   type DiscordInteraction,
@@ -81,7 +82,11 @@ export async function handleInteraction(req: Request, res: Response, next: NextF
     }
 
     // 3초 제한 안전장치 — 2초 안에 끝나면 바로 응답, 넘으면 미뤘다가 끝나는 대로 전달
-    await respondWithinDeadline(res, body, () => routeInteraction(body));
+    await respondWithinDeadline(res, body, async () => {
+      const response = await routeInteraction(body);
+      trackCard(body, response);
+      return response;
+    });
   } catch (err) {
     next(err);
   }
