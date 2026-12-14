@@ -176,6 +176,11 @@ model UserPositionStat {
   positionMmr   Int    @default(1000) @map("position_mmr")
   gamesPlayed   Int    @default(0) @map("games_played")
   winRate       Float  @default(0.0) @map("win_rate")
+  // 위 세 값은 모든 그룹의 내전까지 합친 계정 전체 기준(프로필용). 그룹 티어표·팀 구성은
+  // 라이엇 기록(아래) + 그 그룹 내전만으로 다시 계산함(groupRatings.ts, 2026-12-14).
+  riotGamesPlayed    Int   @default(0) @map("riot_games_played")
+  riotWins           Int   @default(0) @map("riot_wins")
+  riotPerformanceAvg Float @default(0) @map("riot_performance_avg")
 
   gameAccount GameAccount @relation(fields: [gameAccountId], references: [id])
 

@@ -42,11 +42,11 @@ describe("rate limit", () => {
     expect((await request(app).get("/api/nope")).status).toBe(429);
     // 디스코드는 서명이 없으니 401 — 429가 아니라 서명 검증까지 갔다는 뜻
     expect((await request(app).post("/api/discord/interactions").send({ type: 1 })).status).toBe(401);
-  });
+  }, 30_000); // 요청 301번 — 다른 테스트와 같이 돌면 기본 5초를 넘길 수 있음
 
   it("leaves health checks alone", async () => {
     const app = createApp();
     await hit(301, () => request(app).get("/api/nope"));
     expect((await request(app).get("/health")).status).toBe(200);
-  });
+  }, 30_000);
 });

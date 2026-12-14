@@ -2,6 +2,7 @@ import { prisma } from "../../config/prisma"; // groups, group_members, game_acc
 import { AppError } from "../../lib/AppError"; // 그룹이 없을 때 404를 명확하게 표현하기 위해 사용
 import type { ListTiersQuery } from "./tiers.schema"; // GET /groups/:id/tiers 쿼리(position)의 형태를 명시하기 위해 사용
 import { refreshGroupGameAccounts } from "../game-accounts/game-accounts.service"; // 그룹원 전체 라이엇 전적/MMR 갱신
+import { loadGroupRatings } from "../matches/groupRatings"; // 이 그룹 기준 MMR·라인 MMR(다른 그룹 내전은 빼고)
 
 export interface TierEntry {
   userId: number;
@@ -78,30 +79,24 @@ async function buildTierEntries(groupId: number, query: ListTiersQuery): Promise
     customMatchRecordByUserId.set(p.userId, record);
   }
 
-  const memberInfos = await Promise.all(
-    members.map(async (member) => {
-      // 그룹의 게임 종목(group.gameId) 기준으로 이 멤버가 연결해둔 계정을 찾음.
-      const gameAccount = await prisma.gameAccount.findUnique({
-        where: { userId_gameId: { userId: member.userId, gameId: group.gameId } },
-        include: {
-          stats: true,
-          positionStats: query.position ? { where: { position: query.position } } : true,
-        },
-      });
-
-      return {
-        userId: member.userId,
-        nickname: member.user.nickname,
-        profileImageUrl: member.user.profileImageUrl,
-        linked: gameAccount !== null,
-        officialTier: gameAccount?.stats?.officialTier ?? null,
-        internalMmr: gameAccount?.stats?.internalMmr ?? 1000,
-        mainPosition: gameAccount?.stats?.mainPosition ?? null,
-        positions: gameAccount?.positionStats ?? [],
-        statsUpdatedAt: gameAccount?.stats?.updatedAt ?? null,
-      };
-    }),
-  );
+  // 멤버마다 계정을 따로 읽던 것(N+1)을 한 번에. MMR·라인 MMR·라인 승패는 이 그룹 기준 —
+  // 다른 그룹 내전 결과는 빠지고 라이엇 기록과 이 그룹 내전만 들어감(2026-12-14).
+  const ratings = await loadGroupRatings(groupId, group.gameId, members.map((m) => m.userId));
+  const memberInfos = members.map((member) => {
+    const rating = ratings.get(member.userId)!;
+    const lines = [...rating.lines.values()];
+    return {
+      userId: member.userId,
+      nickname: member.user.nickname,
+      profileImageUrl: member.user.profileImageUrl,
+      linked: rating.linked,
+      officialTier: rating.officialTier,
+      internalMmr: rating.mmr,
+      mainPosition: rating.mainPosition,
+      positions: query.position ? lines.filter((l) => l.position === query.position) : lines,
+      statsUpdatedAt: rating.statsUpdatedAt,
+    };
+  });
 
   const lastUpdatedAt = memberInfos.reduce<Date | null>((latest, member) => {
     if (!member.statsUpdatedAt) return latest;
@@ -150,7 +145,7 @@ async function buildTierEntries(groupId: number, query: ListTiersQuery): Promise
   for (const member of memberInfos) {
     const customMatchRecord = customMatchRecordByUserId.get(member.userId) ?? { wins: 0, losses: 0 };
     for (const positionStat of member.positions) {
-      const wins = Math.round(positionStat.gamesPlayed * positionStat.winRate);
+      const wins = positionStat.wins;
       entries.push({
         userId: member.userId,
         nickname: member.nickname,
