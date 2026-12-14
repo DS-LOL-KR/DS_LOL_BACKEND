@@ -2,7 +2,7 @@ import { Router } from "express"; // 이 모듈에서 쓸 3개의 하위 라우�
 import * as matchesController from "./matches.controller"; // 각 라우트에 연결할 요청 핸들러
 import { validate } from "../../middlewares/validate"; // 요청 바디를 zod 스키마로 검증하는 미들웨어
 import { authMiddleware } from "../../middlewares/auth.middleware"; // 로그인한 유저만 접근하도록 막는 미들웨어
-import { requireMatchGroupMember } from "../../middlewares/match.middleware"; // 이 내전이 속한 그룹의 멤버만 허용하는 미들웨어
+import { requireMatchGroupMember, requireMatchManager } from "../../middlewares/match.middleware"; // 그룹 멤버만 / 상태를 바꾸는 요청은 참가자·그룹장·만든 사람만
 // 각 라우트의 요청 바디 검증용 스키마
 import {
   createMatchSchema,
@@ -31,12 +31,13 @@ matchesRouter.get("/:id", matchesController.getMatch);
 matchesRouter.delete("/:id", matchesController.deleteMatch);
 matchesRouter.post(
   "/:id/teams/generate",
+  requireMatchManager,
   validate(generateTeamsSchema),
   matchesController.generateTeams,
 );
-matchesRouter.patch("/:id/teams", validate(updateTeamsSchema), matchesController.updateTeams);
-matchesRouter.post("/:id/finish", validate(finishMatchSchema), matchesController.finishMatch);
-matchesRouter.post("/:id/duplicate-teams", matchesController.duplicateMatchTeams);
+matchesRouter.patch("/:id/teams", requireMatchManager, validate(updateTeamsSchema), matchesController.updateTeams);
+matchesRouter.post("/:id/finish", requireMatchManager, validate(finishMatchSchema), matchesController.finishMatch);
+matchesRouter.post("/:id/duplicate-teams", requireMatchManager, matchesController.duplicateMatchTeams);
 matchesRouter.post(
   "/:id/evaluations",
   validate(createEvaluationSchema),

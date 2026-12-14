@@ -35,6 +35,12 @@ export interface DiscordInteraction {
   member?: { user: DiscordUser };
   user?: DiscordUser;
   data?: DiscordInteractionData;
+  // 버튼이 붙어 있던 메시지와 그 채널 — 이 메시지가 내전 카드가 되면 위치를 저장해둠(discordCardSync)
+  channel_id?: string;
+  message?: { id: string; channel_id?: string };
+  // 응답을 미룬 뒤(deferred) 결과를 보낼 때 쓰는 앱 ID와 인터랙션 토큰(15분 유효)
+  application_id?: string;
+  token?: string;
 }
 
 // 버튼 스타일: 1 = 파랑(Primary), 2 = 회색(Secondary), 3 = 초록(Success), 4 = 빨강(Danger)
@@ -86,10 +92,11 @@ export interface DiscordContainer {
 }
 
 // 4 = CHANNEL_MESSAGE_WITH_SOURCE(새 메시지로 답장),
+// 5 = DEFERRED_CHANNEL_MESSAGE("생각 중..."을 띄우고 결과는 나중에 — 명령어용),
 // 6 = DEFERRED_UPDATE_MESSAGE(버튼 클릭을 받기만 하고 메시지는 그대로 둠),
 // 7 = UPDATE_MESSAGE(버튼이 붙어 있던 그 메시지를 수정 — 모집 인원 갱신 등)
 export interface DiscordInteractionResponse {
-  type: 1 | 4 | 6 | 7;
+  type: 1 | 4 | 5 | 6 | 7;
   data?: DiscordMessageData;
 }
 

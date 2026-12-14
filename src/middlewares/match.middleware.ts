@@ -46,4 +46,50 @@ export async function requireMatchGroupMember(
   }
 }
 
+/**
+ * 결과 입력·팀 구성/수정·같은 팀으로 다음 판처럼 내전 상태와 MMR을 바꾸는 요청은
+ * 이 판 참가자, 그룹장, 내전을 만든 사람만 허용. 예전엔 그룹 멤버면 누구나 남의 판
+ * 결과를 입력할 수 있어서, 디스코드 버튼("참가자나 그룹장만")과 기준이 달랐음(2026-12-14).
+ * 만든 사람이 들어가는 이유: 웹에서 내전을 만들면 팀 구성 전까지 참가자가 0명이라,
+ * 만든 사람도 못 하면 그룹장 말고는 아무도 첫 팀 구성을 못 함(디스코드 [확정]도 만든 사람 허용).
+ * requireMatchGroupMember 뒤에 붙여서 씀(내전 존재 확인은 거기서 끝남).
+ */
+export async function requireMatchManager(req: Request, _res: Response, next: NextFunction): Promise<void> {
+  if (!req.user) {
+    next(new AppError(401, "Unauthorized"));
+    return;
+  }
+
+  const matchId = Number(req.params.id);
+  if (!Number.isInteger(matchId)) {
+    next(new AppError(400, "Invalid match id"));
+    return;
+  }
+
+  try {
+    const match = await prisma.customMatch.findUnique({
+      where: { id: matchId },
+      select: {
+        createdBy: true,
+        group: { select: { ownerId: true } },
+        participants: { where: { userId: req.user.id }, select: { id: true } },
+      },
+    });
+    if (!match) {
+      next(new AppError(404, "내전을 찾을 수 없습니다."));
+      return;
+    }
+
+    const userId = req.user.id;
+    if (match.participants.length === 0 && match.group.ownerId !== userId && match.createdBy !== userId) {
+      next(new AppError(403, "이 판 참가자나 그룹장만 할 수 있습니다."));
+      return;
+    }
+
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
 export default requireMatchGroupMember;

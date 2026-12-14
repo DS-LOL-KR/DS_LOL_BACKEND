@@ -2,6 +2,8 @@ import type { Request, Response, NextFunction } from "express"; // Express 컨�
 import * as matchesService from "./matches.service"; // 실제 내전 생성/팀 구성/평가/MMR 로직은 서비스 계층에 위임
 import { AppError } from "../../lib/AppError"; // :id가 숫자가 아닐 때 400으로 명확하게 막기 위해 사용
 import { myMmrHistoryQuerySchema } from "./matches.schema"; // GET /users/me/mmr-history의 groupId 쿼리 검증용
+import { buildMatchResultEmbed, buildTeamsEmbed } from "../../lib/discordEmbeds"; // 디스코드 카드가 없을 때 웹후크 알림 내용
+import { announceMatchChange, getMatchCardRef, markMatchCardDeleted } from "../discord/discordCardSync"; // 디스코드에서 만든 내전이면 그 카드도 같이 고침
 
 function parseId(raw: string, next: NextFunction): number | null {
   const id = Number(raw);
@@ -57,8 +59,10 @@ export async function generateTeams(req: Request, res: Response, next: NextFunct
     const id = parseId(req.params.id, next);
     if (id === null) return;
 
-    const match = await matchesService.generateTeams(id, req.body);
+    // 디스코드 알림은 여기서 — 디스코드 카드가 있으면 카드를 고치고, 없으면 웹후크로 알림
+    const match = await matchesService.generateTeams(id, req.body, { notifyDiscord: false });
     res.status(200).json({ match });
+    void announceMatchChange(match.id, match.groupId, buildTeamsEmbed(match.id, match.participants, match.teamAnalysis));
   } catch (err) {
     next(err);
   }
@@ -72,6 +76,7 @@ export async function updateTeams(req: Request, res: Response, next: NextFunctio
 
     const match = await matchesService.updateTeams(id, req.body);
     res.status(200).json({ match });
+    void announceMatchChange(match.id, match.groupId); // 수동 조정은 웹후크 알림 없이 카드만
   } catch (err) {
     next(err);
   }
@@ -83,8 +88,13 @@ export async function finishMatch(req: Request, res: Response, next: NextFunctio
     const id = parseId(req.params.id, next);
     if (id === null) return;
 
-    const match = await matchesService.finishMatch(id, req.body);
+    const match = await matchesService.finishMatch(id, req.body, { notifyDiscord: false });
     res.status(200).json({ match });
+    void announceMatchChange(
+      match.id,
+      match.groupId,
+      buildMatchResultEmbed(match.id, req.body.winningTeam, match.participants, new Date()),
+    );
   } catch (err) {
     next(err);
   }
@@ -135,8 +145,10 @@ export async function deleteMatch(req: Request, res: Response, next: NextFunctio
     const id = parseId(req.params.id, next);
     if (id === null) return;
 
+    const cardRef = await getMatchCardRef(id); // 지우고 나면 위치를 못 읽어서 먼저
     await matchesService.deleteMatch(id, req.user!.id);
     res.status(204).send();
+    void markMatchCardDeleted(id, cardRef);
   } catch (err) {
     next(err);
   }
