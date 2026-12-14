@@ -264,7 +264,27 @@ async function performRefresh(gameAccount: { id: number; userId: number; gameId:
 export async function refreshGameAccountStats(requesterId: number, gameAccountId: number) {
   const account = await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
   assertLolAccount(account);
-  return performRefresh(account);
+  if (claimManualRiotCall("refresh", gameAccountId)) {
+    return performRefresh(account);
+  }
+  // 쿨다운 중이면 라이엇을 안 부르고 마지막으로 받아둔 값을 그대로 돌려줌
+  return prisma.userGameStat.findUnique({ where: { gameAccountId } });
+}
+
+// 개인 "지금 갱신"/매치 동기화를 같은 계정에 이 시간 안에 또 부르면 라이엇을 안 부름 —
+// 연타나 스크립트로 반복 호출해서 공용 API 키 한도(2분당 100건)를 태우는 걸 막음
+// (2026-12-14). 계정 기준이라 같은 그룹 멤버가 대신 눌러도 같이 막힘. 그룹 전체 갱신은
+// refreshedAt 기준 5분 스킵이 따로 있어서 여기 안 걸림. 서버 한 대라 메모리로 충분.
+const MANUAL_RIOT_CALL_COOLDOWN_MS = 60 * 1000;
+const lastManualRiotCallAt = new Map<string, number>();
+
+// 쿨다운이 지났으면 지금 시각을 기록하고 true(호출해도 됨), 아직이면 false.
+export function claimManualRiotCall(kind: "refresh" | "sync", gameAccountId: number, now = Date.now()): boolean {
+  const key = `${kind}:${gameAccountId}`;
+  const last = lastManualRiotCallAt.get(key);
+  if (last !== undefined && now - last < MANUAL_RIOT_CALL_COOLDOWN_MS) return false;
+  lastManualRiotCallAt.set(key, now);
+  return true;
 }
 
 // API 명세서: PATCH /game-accounts/:id/preferred-position
@@ -400,7 +420,16 @@ function calculatePerformanceScore(
 export async function syncMatchHistory(requesterId: number, gameAccountId: number, input: SyncMatchHistoryInput) {
   const account = await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
   assertLolAccount(account);
-  return performMatchHistorySync(account, input.count);
+  if (claimManualRiotCall("sync", gameAccountId)) {
+    return performMatchHistorySync(account, input.count);
+  }
+  // 쿨다운 중 — 응답 모양은 그대로 두고 새로 받은 매치 0개 + 현재 라인 기록을 돌려줌
+  return {
+    syncedCount: 0,
+    skippedCount: 0,
+    positionStats: await prisma.userPositionStat.findMany({ where: { gameAccountId } }),
+    throttled: true,
+  };
 }
 
 // 소유권 체크 없이 실제 동기화만 하는 코어 — API 경로(syncMatchHistory, 위)와

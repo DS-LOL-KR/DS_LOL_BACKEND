@@ -14,9 +14,20 @@ export const createGameAccountSchema = z.object({
 export type CreateGameAccountInput = z.infer<typeof createGameAccountSchema>;
 
 // API 명세서: POST /game-accounts/:id/match-history/sync
+// 한 번 동기화에 받을 수 있는 최대 매치 수. 새 매치마다 상세 조회가 1건씩이라 100이면
+// 요청 하나로 101건 — 개발 키 한도(2분당 100건)를 혼자 다 써서 2분 동안 서비스 전체
+// 라이엇 기능이 멈출 수 있었음(2026-12-14). 프론트가 더 큰 값을 보내도 깨지지 않게
+// 거절 대신 여기까지로 줄임.
+export const MAX_SYNC_MATCH_COUNT = 20;
+
 export const syncMatchHistorySchema = z.object({
-  // 라이엇 API 한 번 호출당 매치 ID를 최대 100개까지만 조회 가능
-  count: z.number().int().min(1).max(100).default(20),
+  count: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(MAX_SYNC_MATCH_COUNT)
+    .transform((n) => Math.min(n, MAX_SYNC_MATCH_COUNT)),
 });
 
 export type SyncMatchHistoryInput = z.infer<typeof syncMatchHistorySchema>;
