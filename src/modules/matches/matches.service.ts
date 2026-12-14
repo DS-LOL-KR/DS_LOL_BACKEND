@@ -2,7 +2,8 @@ import type { Prisma } from "@prisma/client"; // 트랜잭션 클라이언트 �
 import { prisma } from "../../config/prisma"; // custom_matches, custom_match_participants 등 테이블 접근
 import { AppError } from "../../lib/AppError"; // 400/403/404/409 등 의도된 에러를 명확하게 표현하기 위해 사용
 import { balanceTeams, type TeamBalancerParticipant } from "../../lib/teamBalancer"; // 실제 팀 배정 알고리즘
-import { CURRENT_MMR_VERSION, unplayedPositionMmr } from "../../lib/mmr"; // internal_mmr을 계산한 공식 버전 기록용 + 0판 라인의 라인 MMR
+import { CURRENT_MMR_VERSION } from "../../lib/mmr"; // internal_mmr을 계산한 공식 버전 기록용
+import { lineMmr, loadGroupRatings, type GroupRating } from "./groupRatings"; // 그룹별 MMR·라인 MMR(참가자 전원을 한 번에 조회)
 import { rebuildInternalMmr, recomputePositionStats } from "../game-accounts/game-accounts.service"; // internal_mmr을 기록 기준으로 다시 계산 + 그걸 기준점으로 쓰는 라인 MMR 갱신
 import { sendDiscordNotification } from "../../lib/discord"; // 팀 구성/내전 종료를 그룹 디스코드 채널에 알리기 위해 사용
 import { buildMatchResultEmbed, buildTeamsEmbed, type DiscordEmbed } from "../../lib/discordEmbeds"; // 알림 임베드 디자인(봇 답장과 공용)
@@ -135,65 +136,11 @@ export async function getMatchById(matchId: number) {
   return buildMatchDetail(await findMatchOrThrow(matchId));
 }
 
-// 선호 라인을 정함 — 유저가 game-accounts.service.ts의
-// PATCH /game-accounts/:id/preferred-position로 직접 지정해둔 main_position이
-// 있으면 그걸 최우선으로 쓰고(2026-09-09 도입), 없으면 지금까지처럼 판수가 가장
-// 많은 라인으로 자동 추론함. 직접 지정한 라인을 실제로 뛴 기록이 없으면(신규
-// 라인 도전 등) positionMmr을 못 찾으므로 undefined를 반환 — 호출부에서 다른
-// 값으로 폴백함.
-function resolvePreferredPosition(
-  stats: { mainPosition: string | null } | null | undefined,
-  positionStats: { position: string; gamesPlayed: number; positionMmr: number }[],
-): { position: string | null; positionMmr: number | undefined } {
-  if (stats?.mainPosition) {
-    const mainStat = positionStats.find((p) => p.position === stats.mainPosition);
-    return { position: stats.mainPosition, positionMmr: mainStat?.positionMmr };
-  }
-
-  const topPosition = [...positionStats].sort((a, b) => b.gamesPlayed - a.gamesPlayed)[0];
-  return { position: topPosition?.position ?? null, positionMmr: topPosition?.positionMmr };
-}
-
-// 그 라인 기준 MMR. 라인 기록이 있으면 그 라인 MMR, 다른 라인 기록은 있는데 이 라인만
-// 0판이면 unplayedPositionMmr(전체 MMR - 150)로 — 예전엔 전체 MMR로 폴백해서 0판
-// 라인이 1판 해본 라인(-140 안팎)보다 높게 잡혔음(2026-11-23 수정). 매치 기록이
-// 아예 없거나(동기화 전) 라인이 안 정해졌으면 비교할 근거가 없으니 전체 MMR 그대로.
-function positionMmrOrFallback(
-  gameAccount: {
-    stats: { internalMmr: number } | null;
-    positionStats: { position: string; positionMmr: number }[];
-  } | null,
-  position: string | null,
-): number {
-  if (!gameAccount) return 1000;
-  const internalMmr = gameAccount.stats?.internalMmr ?? 1000;
-  if (!position || gameAccount.positionStats.length === 0) return internalMmr;
-  const stat = gameAccount.positionStats.find((p) => p.position === position);
-  return stat ? stat.positionMmr : unplayedPositionMmr(internalMmr);
-}
-
-// 그룹의 게임 종목 기준으로 이 유저의 mmr/선호 포지션을 조회.
-// 연결된 계정이 없으면 기본값(mmr 1000, 포지션 없음)으로 취급.
-// mmr은 "라인별 MMR"(user_position_stats.position_mmr)을 우선 사용 — 선호 라인이
-// 없으면(매치 동기화 이력 없음) 계정 전체 internal_mmr로 대체함. position_mmr은
-// game-accounts.service.ts의 recomputePositionStats()에서 계산됨(2026-08-25 도입).
-async function resolveParticipantStats(userId: number, gameId: number): Promise<TeamBalancerParticipant> {
-  const gameAccount = await prisma.gameAccount.findUnique({
-    where: { userId_gameId: { userId, gameId } },
-    include: { stats: true, positionStats: true },
-  });
-
-  if (!gameAccount) {
-    return { userId, mmr: 1000, preferredPosition: null };
-  }
-
-  const preferred = resolvePreferredPosition(gameAccount.stats, gameAccount.positionStats);
-
-  return {
-    userId,
-    mmr: positionMmrOrFallback(gameAccount, preferred.position),
-    preferredPosition: preferred.position,
-  };
+// 팀 구성 입력 — 그 그룹 기준 선호 라인과 그 라인 MMR(그룹 MMR·라인 기록은 groupRatings.ts).
+// 연결된 계정이 없으면 기본값(1000, 라인 없음).
+function toBalancerParticipant(userId: number, rating: GroupRating | undefined): TeamBalancerParticipant {
+  const preferredPosition = rating?.preferredPosition ?? null;
+  return { userId, mmr: lineMmr(rating, preferredPosition), preferredPosition };
 }
 
 // 라이엇이 정식 랭크 점수(LP)를 안 주는 것처럼 우리도 별도 랭크 점수가 없어서,
@@ -228,30 +175,13 @@ interface ParticipantDetail {
 }
 
 // GET /matches/:id, teams/generate, teams(PATCH), finish 응답에 프론트가 바로 쓸 수
-// 있는 닉네임/티어/MMR을 붙임 — 지금까지 이 값들이 응답에 전혀 없어서 프론트가
-// mock으로 채워야 했던 부분.
-async function buildParticipantDetail(
+// 있는 닉네임/티어/MMR을 붙임. MMR은 이 그룹 기준 — 실제로 배정된 라인이 있으면 그 라인
+// (0판이면 페널티 포함), 아직 배정 전이면 선호 라인 기준. 결과 입력(Elo)도 같은 값을 씀.
+function buildParticipantDetail(
   participant: MatchParticipantRow,
-  gameId: number,
-): Promise<ParticipantDetail> {
-  const [user, gameAccount] = await Promise.all([
-    prisma.user.findUnique({
-      where: { id: participant.userId },
-      select: { nickname: true, profileImageUrl: true },
-    }),
-    prisma.gameAccount.findUnique({
-      where: { userId_gameId: { userId: participant.userId, gameId } },
-      include: { stats: true, positionStats: true },
-    }),
-  ]);
-
-  const preferred = gameAccount
-    ? resolvePreferredPosition(gameAccount.stats, gameAccount.positionStats)
-    : { position: null, positionMmr: undefined };
-  // 실제로 배정된 라인이 있으면 그 라인 기준(0판이면 페널티 포함), 아직 배정 전이면
-  // 선호 라인 기준.
-  const mmr = positionMmrOrFallback(gameAccount, participant.assignedPosition ?? preferred.position);
-
+  user: { nickname: string; profileImageUrl: string | null } | undefined,
+  rating: GroupRating | undefined,
+): ParticipantDetail {
   return {
     id: participant.id,
     matchId: participant.matchId,
@@ -261,11 +191,16 @@ async function buildParticipantDetail(
     assignedTeam: participant.assignedTeam as "TEAM_A" | "TEAM_B" | null,
     assignedPosition: participant.assignedPosition,
     mmrChange: participant.mmrChange,
-    tier: gameAccount?.stats?.officialTier ?? null,
-    mmr,
-    hasLinkedAccount: gameAccount !== null,
-    preferredPosition: preferred.position,
+    tier: rating?.officialTier ?? null,
+    mmr: participantMmr(participant, rating),
+    hasLinkedAccount: rating?.linked ?? false,
+    preferredPosition: rating?.preferredPosition ?? null,
   };
+}
+
+// 이 판에서 이 참가자의 MMR — 팀 분석(예상 승률)과 결과 입력(Elo)이 같은 값을 써야 해서 한 곳에 둠
+function participantMmr(participant: { assignedPosition: string | null }, rating: GroupRating | undefined): number {
+  return lineMmr(rating, participant.assignedPosition ?? rating?.preferredPosition ?? null);
 }
 
 interface TeamSummary {
@@ -347,8 +282,15 @@ function buildTeamAnalysis(participants: ParticipantDetail[]): TeamAnalysis | nu
 }
 
 async function buildMatchDetail(match: Awaited<ReturnType<typeof findMatchOrThrow>>) {
-  const participants = await Promise.all(
-    match.participants.map((p) => buildParticipantDetail(p, match.gameId)),
+  // 참가자마다 유저·계정을 따로 읽던 것(10명이면 20번)을 한 번에 — 유저 1번 + 그룹 MMR 4번
+  const userIds = match.participants.map((p) => p.userId);
+  const [users, ratings] = await Promise.all([
+    prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, nickname: true, profileImageUrl: true } }),
+    loadGroupRatings(match.groupId, match.gameId, userIds),
+  ]);
+  const userById = new Map(users.map((u) => [u.id, u]));
+  const participants = match.participants.map((p) =>
+    buildParticipantDetail(p, userById.get(p.userId), ratings.get(p.userId)),
   );
 
   return {
@@ -378,10 +320,8 @@ export async function generateTeams(
   const participantUserIds = [...new Set(input.participantUserIds)];
   await assertGroupMembers(match.groupId, participantUserIds);
 
-  const participantStats = await Promise.all(
-    participantUserIds.map((userId) => resolveParticipantStats(userId, match.gameId)),
-  );
-  const assignments = balanceTeams(participantStats);
+  const ratings = await loadGroupRatings(match.groupId, match.gameId, participantUserIds);
+  const assignments = balanceTeams(participantUserIds.map((userId) => toBalancerParticipant(userId, ratings.get(userId))));
 
   await prisma.$transaction(async (tx) => {
     await lockEditableMatch(tx, matchId, "이미 종료된 내전은 팀을 다시 구성할 수 없습니다.");
@@ -491,26 +431,28 @@ export async function finishMatch(
       "모든 참가자의 팀이 정해져 있고 양 팀에 한 명 이상 있어야 결과를 입력할 수 있습니다.",
     );
 
-    const gameAccountByUserId = new Map<number, { id: number; internalMmr: number } | null>();
-    for (const p of participants) {
-      const gameAccount = await tx.gameAccount.findUnique({
-        where: { userId_gameId: { userId: p.userId, gameId: match.gameId } },
-        include: { stats: true },
-      });
-      gameAccountByUserId.set(
-        p.userId,
-        gameAccount ? { id: gameAccount.id, internalMmr: gameAccount.stats?.internalMmr ?? 1000 } : null,
-      );
-    }
-
+    // Elo는 팀 구성·예상 승률과 같은 값(이 그룹 기준, 맡은 라인 MMR)으로 계산함(2026-12-14) —
+    // 예전엔 계정 전체 internal_mmr을 써서, 화면의 예상 승률과 실제 MMR 변동 기준이 달랐음.
+    // 같은 트랜잭션에서 읽어서 방금 선점한 상태 기준으로 계산.
+    const ratings = await loadGroupRatings(
+      match.groupId,
+      match.gameId,
+      participants.map((p) => p.userId),
+      tx,
+      matchId, // 이 판은 방금 선점해서 FINISHED — 결과가 기준에 미리 섞이지 않게 뺌
+    );
     const averageMmr = (team: typeof participants): number => {
       if (team.length === 0) return 1000;
-      const sum = team.reduce((acc, p) => acc + (gameAccountByUserId.get(p.userId)?.internalMmr ?? 1000), 0);
-      return sum / team.length;
+      return team.reduce((acc, p) => acc + participantMmr(p, ratings.get(p.userId)), 0) / team.length;
     };
 
     const avgA = averageMmr(participants.filter((p) => p.assignedTeam === "TEAM_A"));
     const avgB = averageMmr(participants.filter((p) => p.assignedTeam === "TEAM_B"));
+    const gameAccounts = await tx.gameAccount.findMany({
+      where: { gameId: match.gameId, userId: { in: participants.map((p) => p.userId) } },
+      select: { id: true, userId: true },
+    });
+    const gameAccountByUserId = new Map(gameAccounts.map((a) => [a.userId, a]));
 
     for (const p of participants) {
       const isTeamA = p.assignedTeam === "TEAM_A";
