@@ -13,8 +13,11 @@ describe("입력 길이 제한", () => {
     expect(createGroupSchema.safeParse({ name: "   ", gameId: 1 }).success).toBe(false);
   });
 
-  it("초대코드는 8자 고정 (앞뒤 공백은 무시)", () => {
+  it("초대코드는 공백·하이픈 빼고 대문자로 바꾼 뒤 8자", () => {
     expect(joinGroupSchema.safeParse({ inviteCode: " ABCDEF12 " }).data?.inviteCode).toBe("ABCDEF12");
+    expect(joinGroupSchema.safeParse({ inviteCode: "abcd-ef12" }).data?.inviteCode).toBe("ABCDEF12");
+    expect(joinGroupSchema.safeParse({ inviteCode: "ab cd ef 12" }).data?.inviteCode).toBe("ABCDEF12");
+    expect(joinGroupSchema.safeParse({ inviteCode: "ABCD-EF1" }).success).toBe(false);
     expect(joinGroupSchema.safeParse({ inviteCode: "ABCDEF1" }).success).toBe(false);
     expect(joinGroupSchema.safeParse({ inviteCode: "A".repeat(5000) }).success).toBe(false);
   });

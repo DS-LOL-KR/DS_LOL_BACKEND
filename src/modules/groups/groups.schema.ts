@@ -18,7 +18,13 @@ export type CreateGroupInput = z.infer<typeof createGroupSchema>;
 // 기능명세서: "그룹 키" — 그룹에 들어갈 수 있게 키(초대 코드) 생성
 // API 명세서: POST /groups/join
 export const joinGroupSchema = z.object({
-  inviteCode: z.string().trim().length(INVITE_CODE_LENGTH),
+  // 공백·하이픈을 빼고 대문자로 맞춘 뒤 8자인지 검사 — "a1b2-c3d4"도 "A1B2C3D4"로 가입됨.
+  // 예전엔 하이픈이면 400, 소문자면 404(코드 없음)였음(2026-12-14).
+  inviteCode: z
+    .string()
+    .max(64) // 정리 전 원본 길이 상한 — 거대한 문자열에 replace를 돌리지 않게
+    .transform((code) => code.replace(/[\s-]/g, "").toUpperCase())
+    .pipe(z.string().length(INVITE_CODE_LENGTH)),
 });
 
 export type JoinGroupInput = z.infer<typeof joinGroupSchema>;
