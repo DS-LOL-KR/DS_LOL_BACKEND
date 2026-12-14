@@ -7,6 +7,7 @@ import {
   buildLatestMatchReply,
   buildPlayerStatsReply,
   buildTierTableReply,
+  handleResultsButton,
   handleTierButton,
   verifyDiscordOAuthState,
 } from "./discord.service";
@@ -124,6 +125,10 @@ export async function handleInteraction(req: Request, res: Response, next: NextF
         }
         if (customId.startsWith("match:")) {
           res.status(200).json(await handleMatchButton(guildId, discordUserId, customId));
+          return;
+        }
+        if (customId.startsWith("results:")) {
+          res.status(200).json(await handleResultsButton(guildId, customId));
           return;
         }
         if (customId.startsWith("tier:")) {

@@ -86,9 +86,10 @@ export interface DiscordContainer {
 }
 
 // 4 = CHANNEL_MESSAGE_WITH_SOURCE(새 메시지로 답장),
+// 6 = DEFERRED_UPDATE_MESSAGE(버튼 클릭을 받기만 하고 메시지는 그대로 둠),
 // 7 = UPDATE_MESSAGE(버튼이 붙어 있던 그 메시지를 수정 — 모집 인원 갱신 등)
 export interface DiscordInteractionResponse {
-  type: 1 | 4 | 7;
+  type: 1 | 4 | 6 | 7;
   data?: DiscordMessageData;
 }
 

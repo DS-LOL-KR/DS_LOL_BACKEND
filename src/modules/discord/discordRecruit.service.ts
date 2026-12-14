@@ -5,13 +5,15 @@ import { deleteMatch, generateTeams } from "../matches/matches.service"; // [확
 import { EMBED_COLOR, fieldValue, type DiscordEmbed } from "../../lib/discordEmbeds"; // 임베드 디자인(웹후크 알림과 공용)
 import { buildTeamCard } from "./discordMatch.service"; // [확정] 후 팀 카드(승리팀·다시 섞기 버튼 포함)
 import { ephemeral, resolveGroupMember } from "./discordContext"; // 누른 사람 확인(연동 그룹·계정 연결·멤버십) + 본인만 보이는 안내
+import { logger } from "../../lib/logger"; // 인원이 다 찼을 때 자동 팀 구성이 실패한 이유를 남기기 위해 사용
 import {
   type DiscordActionRow,
   type DiscordInteractionResponse,
 } from "./discord.types";
 
-// 디스코드 /내전모집 → [참가]/[나가기]로 인원을 모으고 → 모집한 사람이나 그룹장이
-// [확정]을 누르면 바로 팀이 짜여서 같은 메시지가 팀 결과로 바뀜(2026-09-29).
+// 디스코드 /내전모집 → [참가]/[나가기]로 인원을 모으고 → 인원이 다 차면 자동으로, 덜 모였으면
+// 모집한 사람이나 그룹장이 [확정]을 누르면 팀이 짜여서 같은 메시지가 팀 결과로 바뀜
+// (2026-09-29, 자동 확정은 2026-12-14).
 // 누른 사람은 디스코드 닉네임이 아니라 디스코드 유저 ID(users.discord_user_id)로 찾음.
 // 모집 중인 참가자는 custom_match_participants에 assigned_team 없이 저장해둠.
 
@@ -74,7 +76,9 @@ export function buildRecruitEmbed(
     description: `### ${participants.length} / ${size}명\n${progressBar(participants.length, size)}`,
     color: isFull ? EMBED_COLOR.green : EMBED_COLOR.blurple,
     fields: [{ name: "참가자", value: fieldValue(participants.map(participantLine), "아직 참가자가 없어요.") }],
-    footer: { text: `모집 ${hostNickname} · 모집한 사람이나 그룹장이 [확정]하면 바로 팀이 짜여요` },
+    footer: {
+      text: `모집 ${hostNickname} · 인원이 다 차면 자동으로 팀이 짜여요 · 덜 모여도 바로 하려면 모집한 사람이나 그룹장이 [확정]`,
+    },
     timestamp: createdAt.toISOString(),
   };
 }
@@ -129,6 +133,58 @@ export async function startRecruit(
 }
 
 // 모집 메시지의 버튼 클릭
+// [참가] — 모집 행을 잠그고(FOR UPDATE) 상태·인원을 다시 확인한 뒤 넣음. 예전엔 잠금 없이
+// 미리 읽은 인원으로만 확인해서, 9/10에서 둘이 동시에 누르면 11명이 됐음(2026-12-14).
+// 잠금 안에서 센 인원이 정확해서, 자동 확정할지도 이 값으로 정함.
+async function joinRecruit(
+  matchId: number,
+  userId: number,
+  size: number,
+): Promise<{ count: number } | { reply: DiscordInteractionResponse }> {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<{ status: string }[]>`
+        SELECT status::text AS status FROM custom_matches WHERE id = ${matchId} FOR UPDATE`;
+      if (rows.length === 0) return { reply: ephemeral("이미 취소됐거나 없는 모집이에요.") };
+      if (rows[0].status !== "WAITING") return { reply: ephemeral("이미 팀이 확정된 모집이에요.") };
+
+      const current = await tx.customMatchParticipant.count({ where: { matchId } });
+      if (current >= size) return { reply: ephemeral("인원이 다 찼어요.") };
+
+      await tx.customMatchParticipant.create({ data: { matchId, userId } });
+      return { count: current + 1 };
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+      return { reply: ephemeral("이미 참가했어요.") };
+    }
+    throw err;
+  }
+}
+
+// 인원이 다 차면 [확정] 없이 바로 팀을 짬(2026-12-14 요청) — 모집 메시지가 그대로 팀 카드로
+// 바뀜. 팀 구성이 실패하면(그 사이 그룹을 나간 참가자 등) 마감된 모집 메시지를 그대로 두고
+// null을 반환 — 모집한 사람이 [확정]을 눌러 다시 시도하면 이유가 안내됨.
+async function autoConfirmRecruit(matchId: number): Promise<DiscordInteractionResponse | null> {
+  const participants = await prisma.customMatchParticipant.findMany({
+    where: { matchId },
+    select: { userId: true },
+  });
+  try {
+    const detail = await generateTeams(
+      matchId,
+      { participantUserIds: participants.map((p) => p.userId) },
+      { notifyDiscord: false },
+    );
+    const card = buildTeamCard(detail);
+    return { type: 7, data: { embeds: [card.embed], components: card.components } };
+  } catch (err) {
+    if (!(err instanceof AppError)) throw err;
+    logger.error("Recruit auto-confirm failed", { matchId, message: err.message });
+    return null;
+  }
+}
+
 export async function handleRecruitButton(
   guildId: string,
   discordUserId: string,
@@ -156,14 +212,13 @@ export async function handleRecruitButton(
     switch (parsed.action) {
       case "join": {
         if (hasJoined) return ephemeral("이미 참가했어요.");
-        if (match.participants.length >= size) return ephemeral("인원이 다 찼어요.");
-        try {
-          await prisma.customMatchParticipant.create({ data: { matchId: match.id, userId: user.id } });
-        } catch (err) {
-          if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-            return ephemeral("이미 참가했어요.");
-          }
-          throw err;
+        const joined = await joinRecruit(match.id, user.id, size);
+        if ("reply" in joined) return joined.reply;
+        // 마지막 자리를 채운 사람의 클릭에서만 자동 확정 — 행 잠금 안에서 센 인원이라
+        // 동시에 눌러도 한 번만 팀이 짜임
+        if (joined.count >= size) {
+          const teamCard = await autoConfirmRecruit(match.id);
+          if (teamCard) return teamCard;
         }
         return { type: 7, data: await renderRecruitMessage(match.id) };
       }
