@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client"; // 트랜잭션 클라이언트 �
 import { prisma } from "../../config/prisma"; // custom_matches, custom_match_participants 등 테이블 접근
 import { AppError } from "../../lib/AppError"; // 400/403/404/409 등 의도된 에러를 명확하게 표현하기 위해 사용
 import { balanceTeams, type TeamBalancerParticipant } from "../../lib/teamBalancer"; // 실제 팀 배정 알고리즘
-import { CURRENT_MMR_VERSION } from "../../lib/mmr"; // internal_mmr을 계산한 공식 버전 기록용
+import { CURRENT_MMR_VERSION, unplayedPositionMmr } from "../../lib/mmr"; // internal_mmr을 계산한 공식 버전 기록용 + 0판 라인의 라인 MMR
 import { rebuildInternalMmr, recomputePositionStats } from "../game-accounts/game-accounts.service"; // internal_mmr을 기록 기준으로 다시 계산 + 그걸 기준점으로 쓰는 라인 MMR 갱신
 import { sendDiscordNotification } from "../../lib/discord"; // 팀 구성/내전 종료를 그룹 디스코드 채널에 알리기 위해 사용
 import { buildMatchResultEmbed, buildTeamsEmbed, type DiscordEmbed } from "../../lib/discordEmbeds"; // 알림 임베드 디자인(봇 답장과 공용)
@@ -15,6 +15,11 @@ import type {
   GenerateTeamsInput,
   UpdateTeamsInput,
 } from "./matches.schema";
+
+// 내전 결과 입력/삭제 트랜잭션 타임아웃. 참가자 10명마다 internal_mmr 반영 + 라인 MMR
+// 재계산(전적 조회 + 라인별 upsert)을 순서대로 돌려서 왕복이 70번 안팎 — Prisma 기본
+// 5초는 DB 지연이 크면 넘길 수 있음(2026-11-23).
+const MATCH_MMR_TX_TIMEOUT_MS = 20_000;
 
 async function findGroupOrThrow(groupId: number) {
   const group = await prisma.group.findUnique({ where: { id: groupId } });
@@ -108,6 +113,24 @@ function resolvePreferredPosition(
   return { position: topPosition?.position ?? null, positionMmr: topPosition?.positionMmr };
 }
 
+// 그 라인 기준 MMR. 라인 기록이 있으면 그 라인 MMR, 다른 라인 기록은 있는데 이 라인만
+// 0판이면 unplayedPositionMmr(전체 MMR - 150)로 — 예전엔 전체 MMR로 폴백해서 0판
+// 라인이 1판 해본 라인(-140 안팎)보다 높게 잡혔음(2026-11-23 수정). 매치 기록이
+// 아예 없거나(동기화 전) 라인이 안 정해졌으면 비교할 근거가 없으니 전체 MMR 그대로.
+function positionMmrOrFallback(
+  gameAccount: {
+    stats: { internalMmr: number } | null;
+    positionStats: { position: string; positionMmr: number }[];
+  } | null,
+  position: string | null,
+): number {
+  if (!gameAccount) return 1000;
+  const internalMmr = gameAccount.stats?.internalMmr ?? 1000;
+  if (!position || gameAccount.positionStats.length === 0) return internalMmr;
+  const stat = gameAccount.positionStats.find((p) => p.position === position);
+  return stat ? stat.positionMmr : unplayedPositionMmr(internalMmr);
+}
+
 // 그룹의 게임 종목 기준으로 이 유저의 mmr/선호 포지션을 조회.
 // 연결된 계정이 없으면 기본값(mmr 1000, 포지션 없음)으로 취급.
 // mmr은 "라인별 MMR"(user_position_stats.position_mmr)을 우선 사용 — 선호 라인이
@@ -127,7 +150,7 @@ async function resolveParticipantStats(userId: number, gameId: number): Promise<
 
   return {
     userId,
-    mmr: preferred.positionMmr ?? gameAccount.stats?.internalMmr ?? 1000,
+    mmr: positionMmrOrFallback(gameAccount, preferred.position),
     preferredPosition: preferred.position,
   };
 }
@@ -184,14 +207,9 @@ async function buildParticipantDetail(
   const preferred = gameAccount
     ? resolvePreferredPosition(gameAccount.stats, gameAccount.positionStats)
     : { position: null, positionMmr: undefined };
-  const assignedPositionStat = gameAccount?.positionStats.find(
-    (p) => p.position === participant.assignedPosition,
-  );
-
-  // 실제로 배정된 라인의 MMR을 우선 쓰고, 그 라인 기록이 없으면 선호 라인 MMR,
-  // 그것도 없으면 전체 internal_mmr로 폴백.
-  const mmr =
-    assignedPositionStat?.positionMmr ?? preferred.positionMmr ?? gameAccount?.stats?.internalMmr ?? 1000;
+  // 실제로 배정된 라인이 있으면 그 라인 기준(0판이면 페널티 포함), 아직 배정 전이면
+  // 선호 라인 기준.
+  const mmr = positionMmrOrFallback(gameAccount, participant.assignedPosition ?? preferred.position);
 
   return {
     id: participant.id,
@@ -464,13 +482,13 @@ export async function finishMatch(
         await tx.userGameStat.upsert({
           where: { gameAccountId: gameAccount.id },
           update: { internalMmr: { increment: mmrChange } },
-          create: { gameAccountId: gameAccount.id, internalMmr: 1000 + mmrChange },
+          create: { gameAccountId: gameAccount.id, internalMmr: 1000 + mmrChange, mmrVersion: CURRENT_MMR_VERSION },
         });
         // 라인 MMR도 바뀐 internal_mmr 기준으로 — 팀 구성/라인 티어표가 라인 MMR을 씀
         await recomputePositionStats(gameAccount.id, tx);
       }
     }
-  });
+  }, { timeout: MATCH_MMR_TX_TIMEOUT_MS });
 
   const detail = await buildMatchDetail(await findMatchOrThrow(matchId));
 
@@ -645,7 +663,9 @@ export async function deleteMatch(matchId: number, userId: number): Promise<void
     throw new AppError(403, "이 내전을 만든 사람이나 그룹장만 삭제할 수 있습니다.");
   }
 
-  await prisma.$transaction((tx) => purgeMatches(tx, [matchId], match.gameId));
+  await prisma.$transaction((tx) => purgeMatches(tx, [matchId], match.gameId), {
+    timeout: MATCH_MMR_TX_TIMEOUT_MS,
+  });
 }
 
 // 기능명세서: "MMR 변동 내역 확인" — "내 점수가 왜 올랐는지/내렸는지 확인 가능"

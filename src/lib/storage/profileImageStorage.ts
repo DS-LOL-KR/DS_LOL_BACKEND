@@ -36,26 +36,32 @@ function resolveS3KeyFromUrl(url: string): string | null {
   return null;
 }
 
-// isS3Configured가 false면 profileImageUpload.middleware.ts가 multer
-// diskStorage를 써서 file.filename을 이미 채워둔 상태로 넘어옴(파일은 이미
-// PROFILE_IMAGE_DIR에 저장 완료) — 여기서는 그 파일명을 URL로 바꿔주기만 함.
-// isS3Configured가 true면 memoryStorage로 받은 file.buffer를 S3에 직접 올림.
+// profileImageUpload.middleware.ts가 메모리로 받은 파일 내용을 검사해서
+// file.detectedImageType을 채워둔 상태로 넘어옴 — 확장자/Content-Type은 그 값으로만
+// 정하고, 원본 파일명(file.originalname)이나 브라우저가 보낸 mimetype은 쓰지 않음
+// (속여서 .html/.js를 올리는 걸 막기 위함, 2026-12-04).
 export async function saveProfileImage(file: Express.Multer.File, userId: number): Promise<string> {
+  const imageType = file.detectedImageType;
+  if (!imageType) {
+    throw new Error("saveProfileImage: detectedImageType missing (profileImageUpload middleware not applied)");
+  }
+  const filename = `${userId}-${Date.now()}${imageType.ext}`;
+
   if (s3Client) {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const key = `${S3_KEY_PREFIX}${userId}-${Date.now()}${ext}`;
+    const key = `${S3_KEY_PREFIX}${filename}`;
     await s3Client.send(
       new PutObjectCommand({
         Bucket: env.AWS_S3_BUCKET,
         Key: key,
         Body: file.buffer,
-        ContentType: file.mimetype,
+        ContentType: imageType.mime,
       }),
     );
     return resolveS3PublicUrl(key);
   }
 
-  return `/uploads/profile-images/${file.filename}`;
+  await fs.promises.writeFile(path.join(PROFILE_IMAGE_DIR, filename), file.buffer);
+  return `/uploads/profile-images/${filename}`;
 }
 
 // 이전 프로필 이미지를 지움 — url이 로컬 경로인지 S3 URL인지 보고 맞는 방식으로

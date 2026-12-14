@@ -16,6 +16,8 @@ import { logger } from "../../lib/logger"; // 서버 시작 시 MMR 재계산(ba
 import {
   calculateInternalMmr,
   calculatePositionMmr,
+  summarizePositionGames,
+  type PositionGameRecord,
   performanceScoreToMmrDelta,
   CURRENT_MMR_VERSION,
 } from "../../lib/mmr"; // internal_mmr 재합산 공식 + 공식 버전 (matches.service.ts와 공유)
@@ -527,6 +529,8 @@ const RIOT_TO_INTERNAL_POSITION: Record<string, string> = {
   BOTTOM: "ADC",
   UTILITY: "SUP",
 };
+// 내전 assigned_position은 이미 내부 표기(TOP/JUG/MID/ADC/SUP)로 저장됨
+const INTERNAL_POSITIONS = new Set(Object.values(RIOT_TO_INTERNAL_POSITION));
 
 // match_history_participants를 포지션별로 묶어서 games_played/win_rate/position_mmr을
 // 다시 계산. 랭크 게임(RANKED_SOLO_5x5)이 하나라도 있으면 그 라인은 랭크 게임만
@@ -537,50 +541,78 @@ const RIOT_TO_INTERNAL_POSITION: Record<string, string> = {
 // 돌아서 내전/평가로 바뀐 전체 MMR이 라인 MMR에 안 따라왔음(2026-11-18 발견).
 // db: 트랜잭션 안에서 부를 때 그 트랜잭션 클라이언트를 넘김.
 export async function recomputePositionStats(gameAccountId: number, db: Prisma.TransactionClient = prisma) {
-  const [participants, gameAccount] = await Promise.all([
+  const gameAccount = await db.gameAccount.findUnique({ where: { id: gameAccountId }, include: { stats: true } });
+  if (!gameAccount) return [];
+
+  // 내전 판은 user 단위로 저장돼 있어서 이 계정의 user/game으로 찾음.
+  // assigned_position이 없는 판(라인 미지정)은 어느 라인에도 못 넣으니 제외.
+  const [participants, customGames] = await Promise.all([
     db.matchHistoryParticipant.findMany({
       where: { gameAccountId, position: { not: null } },
       include: { match: { select: { queueType: true } } },
     }),
-    db.gameAccount.findUnique({ where: { id: gameAccountId }, include: { stats: true } }),
+    db.customMatchParticipant.findMany({
+      where: {
+        userId: gameAccount.userId,
+        assignedPosition: { not: null },
+        assignedTeam: { not: null },
+        match: { gameId: gameAccount.gameId, status: "FINISHED", winningTeam: { not: null } },
+      },
+      select: { assignedPosition: true, assignedTeam: true, match: { select: { winningTeam: true } } },
+    }),
   ]);
 
-  const baselineMmr = gameAccount?.stats?.internalMmr ?? 1000;
+  const baselineMmr = gameAccount.stats?.internalMmr ?? 1000;
 
   type ParticipantWithMatch = (typeof participants)[number];
-  const byPosition = new Map<string, ParticipantWithMatch[]>();
+  const riotByPosition = new Map<string, ParticipantWithMatch[]>();
   for (const p of participants) {
     const key = RIOT_TO_INTERNAL_POSITION[p.position as string];
     if (!key) continue; // 알 수 없는 포지션 값(방어적 처리) — 집계에서 제외
-    const list = byPosition.get(key) ?? [];
+    const list = riotByPosition.get(key) ?? [];
     list.push(p);
-    byPosition.set(key, list);
+    riotByPosition.set(key, list);
   }
 
-  const results = [];
-  for (const [position, allGames] of byPosition) {
-    const rankedGames = allGames.filter((p) => p.match.queueType === "RANKED_SOLO_5x5");
-    const games = rankedGames.length > 0 ? rankedGames : allGames;
+  // 내전에서 맡은 라인도 그 라인 기록으로 침(v5, 2026-12-06). 내전 Elo 변동은 이미
+  // internal_mmr(기준점)에 들어가 있어서 모든 라인을 같이 움직이고, 여기선 맡은 라인의
+  // 판수/승률만 늘려서 그 라인만 추가로 움직이게 함(같은 변동을 두 번 더하지 않음).
+  // 내전은 라인전 상대 지표가 없어서 performanceScore는 null.
+  const customByPosition = new Map<string, PositionGameRecord[]>();
+  for (const g of customGames) {
+    const key = g.assignedPosition as string;
+    if (!INTERNAL_POSITIONS.has(key)) continue;
+    const list = customByPosition.get(key) ?? [];
+    list.push({ win: g.assignedTeam === g.match.winningTeam, performanceScore: null });
+    customByPosition.set(key, list);
+  }
 
-    const wins = games.filter((p) => p.win).length;
-    const winRate = wins / games.length;
-    const scored = games.filter((p) => p.performanceScore !== null);
-    const avgPerformanceScore =
-      scored.length > 0 ? scored.reduce((sum, p) => sum + (p.performanceScore ?? 0), 0) / scored.length : 0;
-    const positionMmr = calculatePositionMmr({
-      baselineMmr,
-      gamesPlayed: games.length,
-      winRate,
-      avgPerformanceScore,
-    });
+  const positions = new Set([...riotByPosition.keys(), ...customByPosition.keys()]);
+  const results = [];
+  for (const position of positions) {
+    const allRiotGames = riotByPosition.get(position) ?? [];
+    const rankedGames = allRiotGames.filter((p) => p.match.queueType === "RANKED_SOLO_5x5");
+    const riotGames = rankedGames.length > 0 ? rankedGames : allRiotGames;
+
+    const { gamesPlayed, winRate, avgPerformanceScore } = summarizePositionGames([
+      ...riotGames.map((p) => ({ win: p.win, performanceScore: p.performanceScore })),
+      ...(customByPosition.get(position) ?? []),
+    ]);
+    const positionMmr = calculatePositionMmr({ baselineMmr, gamesPlayed, winRate, avgPerformanceScore });
 
     const stat = await db.userPositionStat.upsert({
       where: { gameAccountId_position: { gameAccountId, position } },
-      update: { gamesPlayed: games.length, winRate, positionMmr },
-      create: { gameAccountId, position, gamesPlayed: games.length, winRate, positionMmr },
+      update: { gamesPlayed, winRate, positionMmr },
+      create: { gameAccountId, position, gamesPlayed, winRate, positionMmr },
     });
     results.push(stat);
   }
+
+  // 기록이 하나도 안 남은 라인(내전 삭제로 유일한 판이 사라진 경우 등)은 행을 지움 —
+  // 안 지우면 예전 판수/MMR이 티어표와 팀 구성에 계속 남음.
+  await db.userPositionStat.deleteMany({
+    where: { gameAccountId, position: { notIn: [...positions] } },
+  });
 
   return results;
 }
@@ -701,7 +733,7 @@ export async function backfillOutdatedMmr(): Promise<{ updated: number; failed: 
           data: { internalMmr, mmrVersion: CURRENT_MMR_VERSION },
         });
         await recomputePositionStats(stat.gameAccountId, tx);
-      });
+      }, { timeout: 20_000 });
       updated += 1;
     } catch (err) {
       failed += 1;
