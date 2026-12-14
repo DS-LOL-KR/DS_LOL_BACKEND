@@ -1,3 +1,4 @@
+import crypto from "node:crypto"; // OAuth state 랜덤 값 생성 + 타이밍 공격 없는 비교
 import type { Request, Response, NextFunction } from "express"; // Express 컨트롤러 함수 시그니처에 필요한 타입
 import * as authService from "./auth.service"; // 실제 구글 인증/JWT 발급 로직은 서비스 계층에 위임
 import { env } from "../../config/env"; // 쿠키 secure 옵션, 로그인 후 리다이렉트할 프론트엔드 주소
@@ -26,10 +27,36 @@ function getAuthCookieOptions() {
   };
 }
 
+// 구글 로그인 state(2026-12-14). state 없이는 공격자가 "자기 구글 계정으로 받은 code"가 담긴
+// 콜백 링크를 피해자에게 열게 해서, 피해자 브라우저를 공격자 계정으로 로그인시킬 수 있었음
+// (login CSRF — 피해자가 모르고 공격자 계정에 디스코드를 연결하거나 정보를 입력하게 됨).
+// 로그인 시작 때 랜덤 state를 이 브라우저 쿠키에도 넣고, 콜백의 state와 같을 때만 통과.
+// 콜백은 구글에서 오는 최상위 GET 이동이라 SameSite=Lax 쿠키도 같이 옴.
+export const OAUTH_STATE_COOKIE_NAME = "oauth_state";
+const OAUTH_STATE_MAX_AGE_MS = 10 * 60 * 1000;
+
+function getOAuthStateCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: env.NODE_ENV === "production" || env.isCrossSiteDeployment,
+    sameSite: "lax" as const,
+    path: "/api/auth/google", // /api/auth/google/callback까지만 실려 감
+  };
+}
+
+export function isValidOAuthState(received: string, expected: string | undefined): boolean {
+  if (!expected) return false;
+  const a = Buffer.from(received);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 // GET /auth/google
 export async function googleAuth(_req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const url = await authService.buildGoogleAuthUrl();
+    const state = crypto.randomBytes(32).toString("base64url");
+    res.cookie(OAUTH_STATE_COOKIE_NAME, state, { ...getOAuthStateCookieOptions(), maxAge: OAUTH_STATE_MAX_AGE_MS });
+    const url = await authService.buildGoogleAuthUrl(state);
     res.redirect(url);
   } catch (err) {
     next(err);
@@ -42,10 +69,17 @@ export async function googleAuth(_req: Request, res: Response, next: NextFunctio
 // 됨(2026-10-04). 실패하면 원인을 로그로 남기고 프론트 로그인 페이지로 돌려보냄 —
 // 프론트는 ?loginError=1을 보고 "다시 시도해 주세요"를 띄움.
 export async function googleCallback(req: Request, res: Response): Promise<void> {
+  // 한 번 쓴 state는 성공/실패와 무관하게 바로 지움(재사용 방지)
+  const expectedState = req.cookies?.[OAUTH_STATE_COOKIE_NAME] as string | undefined;
+  res.clearCookie(OAUTH_STATE_COOKIE_NAME, getOAuthStateCookieOptions());
+
   try {
     const parsed = googleCallbackQuerySchema.safeParse(req.query);
     if (!parsed.success) {
-      throw new Error("missing code (user cancelled or invalid callback)");
+      throw new Error("missing code/state (user cancelled or invalid callback)");
+    }
+    if (!isValidOAuthState(parsed.data.state, expectedState)) {
+      throw new Error("oauth state mismatch (login CSRF attempt or state cookie expired)");
     }
 
     const { token } = await authService.handleGoogleCallback(parsed.data);

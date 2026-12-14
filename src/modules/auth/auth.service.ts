@@ -16,8 +16,10 @@ const oauth2Client = new OAuth2Client(
 
 // 기능명세서: "로그인" — 구글 OAuth로 로그인
 // API 명세서: GET /auth/google
-export async function buildGoogleAuthUrl(): Promise<string> {
+// state: 컨트롤러가 만들어 쿠키에도 넣어둔 랜덤 값 — 구글이 콜백에 그대로 돌려줌
+export async function buildGoogleAuthUrl(state: string): Promise<string> {
   return oauth2Client.generateAuthUrl({
+    state,
     // 로그인 시점의 프로필만 필요하고 이후에 구글 API를 대신 호출할 일이 없어서,
     // refresh_token까지 받는 "offline"이 아니라 "online"이면 충분함.
     access_type: "online",
