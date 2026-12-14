@@ -148,6 +148,8 @@ model MatchHistoryParticipant {
   gameAccount GameAccount  @relation(fields: [gameAccountId], references: [id])
 
   @@unique([matchId, gameAccountId])
+  // 계정별 라이엇 매치 합산(MMR·라인 MMR)용 — 위 unique는 match_id가 앞이라 이 조회엔 안 쓰임
+  @@index([gameAccountId])
   @@map("match_history_participants")
 }
 
@@ -199,6 +201,7 @@ model UserEvaluation {
   target    User        @relation("EvaluationTarget", fields: [targetId], references: [id])
 
   @@unique([matchId, evaluatorId, targetId]) // 같은 매치에서 같은 사람을 두 번 평가 못하게
+  @@index([targetId]) // 받은 평가 합산(매너 보정)용
   @@map("user_evaluations")
 }
 
@@ -282,6 +285,7 @@ model CustomMatch {
   participants CustomMatchParticipant[]
   evaluations  UserEvaluation[]
 
+  @@index([groupId, createdAt]) // 그룹 내전 목록(최신순)·/내전결과 넘기기
   @@map("custom_matches")
 }
 
@@ -298,5 +302,7 @@ model CustomMatchParticipant {
   user  User        @relation(fields: [userId], references: [id])
 
   @@unique([matchId, userId])
+  // 유저별 내전 기록 합산용 — 결과 입력 때마다 참가자마다 MMR을 다시 계산해서 가장 자주 읽힘
+  @@index([userId])
   @@map("custom_match_participants")
 }
