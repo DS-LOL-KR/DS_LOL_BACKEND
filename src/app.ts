@@ -39,6 +39,7 @@ export function createApp(): Application {
   // 요구해서 필요함. 다른 라우트엔 영향 없음(그냥 buf를 한 번 더 들고 있는 것뿐).
   app.use(
     express.json({
+      limit: "100kb", // express 기본값을 명시. 프로필 이미지(multipart)는 여기 안 거치고 multer 5MB 한도
       verify: (req: Request, _res: Response, buf: Buffer) => {
         req.rawBody = buf;
       },

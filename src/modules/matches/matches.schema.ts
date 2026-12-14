@@ -14,8 +14,11 @@ export type CreateMatchInput = z.infer<typeof createMatchSchema>;
 // 전용 선택값이라, 여기서 특정 인원수를 강제하면 3v3/커스텀이 깨짐. 인원수 강제는
 // MatchCreatePage.tsx가 모드별로 이미 하고 있고(2026-09-13 확인), 여기는 팀을 나눌
 // 수 있는 최소 인원(2명)만 방어적으로 막음.
+// 5:5 내전 최대 인원. 디스코드 모집 인원도 최대 10(discordCommands.ts max_value).
+export const MAX_MATCH_PARTICIPANTS = 10;
+
 export const generateTeamsSchema = z.object({
-  participantUserIds: z.array(z.number().int().positive()).min(2),
+  participantUserIds: z.array(z.number().int().positive()).min(2).max(MAX_MATCH_PARTICIPANTS),
 });
 
 export type GenerateTeamsInput = z.infer<typeof generateTeamsSchema>;
@@ -29,7 +32,7 @@ export const updateTeamsSchema = z.object({
       assignedTeam: z.enum(["TEAM_A", "TEAM_B"]),
       assignedPosition: z.enum(["TOP", "JUG", "MID", "ADC", "SUP"]).optional(),
     }),
-  ),
+  ).max(MAX_MATCH_PARTICIPANTS),
 });
 
 export type UpdateTeamsInput = z.infer<typeof updateTeamsSchema>;

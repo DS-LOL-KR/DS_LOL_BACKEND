@@ -18,6 +18,18 @@ export function errorMiddleware(
     return;
   }
 
+  // express.json(body-parser)이 던지는 에러: 본문 한도 초과(413), 깨진 JSON(400).
+  // 예전엔 둘 다 500 + "Unhandled error" 로그로 떨어져서 서버 버그처럼 보였음(2026-12-14).
+  const bodyErrorType = (err as { type?: unknown } | null)?.type;
+  if (bodyErrorType === "entity.too.large") {
+    res.status(413).json({ error: { message: "요청 본문이 너무 큽니다.", details: null } });
+    return;
+  }
+  if (bodyErrorType === "entity.parse.failed") {
+    res.status(400).json({ error: { message: "요청 본문이 올바른 JSON이 아닙니다.", details: null } });
+    return;
+  }
+
   // 그냥 { err }로 넘기면 winston json 포맷이 Error의 message/stack을
   // (non-enumerable이라) 빼먹고 "{}"로 찍어버려서 디버깅이 불가능했음 —
   // 직접 꺼내서 남김.

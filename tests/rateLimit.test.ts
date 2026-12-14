@@ -38,7 +38,7 @@ describe("rate limit", () => {
   it("limits the whole API but never discord interactions", async () => {
     const app = createApp();
     const statuses = await hit(300, () => request(app).get("/api/nope"));
-    expect(statuses.every((s) => s === 404)).toBe(true);
+    expect([...new Set(statuses)]).toEqual([404]);
     expect((await request(app).get("/api/nope")).status).toBe(429);
     // 디스코드는 서명이 없으니 401 — 429가 아니라 서명 검증까지 갔다는 뜻
     expect((await request(app).post("/api/discord/interactions").send({ type: 1 })).status).toBe(401);

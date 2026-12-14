@@ -5,6 +5,7 @@ import { env } from "../../config/env"; // GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI,
 import { AppError } from "../../lib/AppError"; // 구글 인증 실패를 401로 명확하게 표현하기 위해 사용
 import type { GoogleCallbackQuery } from "./auth.schema"; // 콜백 쿼리(code)의 형태를 명시하기 위해 사용
 import { withTimeout } from "../../lib/withTimeout"; // 구글/DB 호출이 멈춰도 로그인 화면이 무한 로딩되지 않게 단계별 시간 제한
+import { NICKNAME_MAX } from "../users/users.schema"; // 가입 때 기본 닉네임(구글 이름/이메일)도 프로필 수정 한도에 맞춤
 
 // GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI를 하나로 묶은 구글 전용 클라이언트.
 // 요청마다 새로 만들 필요 없어서 모듈 로드 시 한 번만 생성해 재사용.
@@ -73,7 +74,7 @@ export async function handleGoogleCallback(
       update: {},
       create: {
         email: payload.email,
-        nickname: payload.name ?? payload.email,
+        nickname: (payload.name ?? payload.email).slice(0, NICKNAME_MAX),
         profileImageUrl: payload.picture,
       },
     }),
