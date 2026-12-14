@@ -6,6 +6,7 @@ import { CURRENT_MMR_VERSION, unplayedPositionMmr } from "../../lib/mmr"; // int
 import { rebuildInternalMmr, recomputePositionStats } from "../game-accounts/game-accounts.service"; // internal_mmr을 기록 기준으로 다시 계산 + 그걸 기준점으로 쓰는 라인 MMR 갱신
 import { sendDiscordNotification } from "../../lib/discord"; // 팀 구성/내전 종료를 그룹 디스코드 채널에 알리기 위해 사용
 import { buildMatchResultEmbed, buildTeamsEmbed, type DiscordEmbed } from "../../lib/discordEmbeds"; // 알림 임베드 디자인(봇 답장과 공용)
+import { logger } from "../../lib/logger"; // 디스코드 알림 실패를 서버를 죽이지 않고 로그로만 남기기 위해 사용
 // 아래 각 요청의 바디 형태를 명시하기 위해 사용 (평가 생성 / 내전 생성 / 내전 종료 /
 // 팀 자동 구성 / 팀 수동 조정)
 import type {
@@ -33,13 +34,53 @@ async function findGroupOrThrow(groupId: number) {
 // 알림(2026-09-12 도입) — 등록 안 해뒀으면 조용히 아무 것도 안 함. 호출부에서
 // await 없이(void) 불러서, 디스코드가 느리거나 안 되는 것 때문에 실제 응답이
 // 늦어지지 않게 함 — sendDiscordNotification 자체도 내부에서 실패를 삼킴.
+// 호출부가 void로 부르기 때문에 여기서 던지면 unhandled rejection이 돼서 Node가 프로세스를
+// 종료함 — 웹후크 URL 조회(DB)까지 통째로 감싸서 알림 실패가 서버를 못 죽이게 함(2026-12-14).
 async function notifyGroupDiscord(groupId: number, embed: DiscordEmbed): Promise<void> {
-  const group = await prisma.group.findUnique({
-    where: { id: groupId },
-    select: { discordWebhookUrl: true },
-  });
-  if (!group?.discordWebhookUrl) return;
-  await sendDiscordNotification(group.discordWebhookUrl, embed);
+  try {
+    const group = await prisma.group.findUnique({
+      where: { id: groupId },
+      select: { discordWebhookUrl: true },
+    });
+    if (!group?.discordWebhookUrl) return;
+    await sendDiscordNotification(group.discordWebhookUrl, embed);
+  } catch (err) {
+    logger.error("Discord group notification failed", {
+      groupId,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+// 팀 구성/수정 전에 내전 행을 잠그고(FOR UPDATE) 상태를 다시 확인함. finishMatch의 선점
+// (updateMany)도 같은 행 잠금을 잡기 때문에, [다시 섞기]와 [승리팀]이 동시에 와도 한쪽이
+// 커밋될 때까지 기다린 뒤 바뀐 상태로 판단함 — 예전엔 트랜잭션 밖에서 읽은 상태로 확인해서,
+// 결과 입력 직후 다시 섞기가 mmr_change가 담긴 참가자 행을 지우고 FINISHED를 MATCHED로
+// 되돌려 결과를 한 번 더 입력할 수 있었음(2026-12-14).
+async function lockEditableMatch(
+  tx: Prisma.TransactionClient,
+  matchId: number,
+  finishedMessage: string,
+): Promise<void> {
+  const rows = await tx.$queryRaw<{ status: string }[]>`
+    SELECT status::text AS status FROM custom_matches WHERE id = ${matchId} FOR UPDATE`;
+  if (rows.length === 0) {
+    throw new AppError(404, "내전을 찾을 수 없습니다.");
+  }
+  if (rows[0].status === "FINISHED") {
+    throw new AppError(409, finishedMessage);
+  }
+}
+
+// 결과 입력/복제는 모든 참가자의 팀이 정해져 있고 양 팀에 한 명 이상 있어야 의미가 있음 —
+// 팀 없는 참가자는 Elo 계산에서 전부 TEAM_B로 취급돼 같이 이기거나 같이 졌음(2026-12-14).
+function assertTeamsAssigned(participants: { assignedTeam: string | null }[], message: string): void {
+  const hasUnassigned = participants.some((p) => p.assignedTeam === null);
+  const hasTeamA = participants.some((p) => p.assignedTeam === "TEAM_A");
+  const hasTeamB = participants.some((p) => p.assignedTeam === "TEAM_B");
+  if (hasUnassigned || !hasTeamA || !hasTeamB) {
+    throw new AppError(409, message);
+  }
 }
 
 async function findMatchOrThrow(matchId: number) {
@@ -333,27 +374,28 @@ export async function generateTeams(
     throw new AppError(409, "이미 종료된 내전은 팀을 다시 구성할 수 없습니다.");
   }
 
-  await assertGroupMembers(match.groupId, input.participantUserIds);
+  // 같은 유저가 두 번 들어오면 (match_id, user_id) unique에 걸려 500이 났음
+  const participantUserIds = [...new Set(input.participantUserIds)];
+  await assertGroupMembers(match.groupId, participantUserIds);
 
   const participantStats = await Promise.all(
-    input.participantUserIds.map((userId) => resolveParticipantStats(userId, match.gameId)),
+    participantUserIds.map((userId) => resolveParticipantStats(userId, match.gameId)),
   );
   const assignments = balanceTeams(participantStats);
 
-  await prisma.$transaction([
-    prisma.customMatchParticipant.deleteMany({ where: { matchId } }),
-    ...assignments.map((assignment) =>
-      prisma.customMatchParticipant.create({
-        data: {
-          matchId,
-          userId: assignment.userId,
-          assignedTeam: assignment.assignedTeam,
-          assignedPosition: assignment.assignedPosition,
-        },
-      }),
-    ),
-    prisma.customMatch.update({ where: { id: matchId }, data: { status: "MATCHED" } }),
-  ]);
+  await prisma.$transaction(async (tx) => {
+    await lockEditableMatch(tx, matchId, "이미 종료된 내전은 팀을 다시 구성할 수 없습니다.");
+    await tx.customMatchParticipant.deleteMany({ where: { matchId } });
+    await tx.customMatchParticipant.createMany({
+      data: assignments.map((assignment) => ({
+        matchId,
+        userId: assignment.userId,
+        assignedTeam: assignment.assignedTeam,
+        assignedPosition: assignment.assignedPosition,
+      })),
+    });
+    await tx.customMatch.update({ where: { id: matchId }, data: { status: "MATCHED" } });
+  });
 
   const detail = await buildMatchDetail(await findMatchOrThrow(matchId));
 
@@ -385,17 +427,18 @@ export async function updateTeams(matchId: number, input: UpdateTeamsInput) {
     );
   }
 
-  await prisma.$transaction(
-    input.assignments.map((assignment) =>
-      prisma.customMatchParticipant.update({
+  await prisma.$transaction(async (tx) => {
+    await lockEditableMatch(tx, matchId, "이미 종료된 내전의 팀은 조정할 수 없습니다.");
+    for (const assignment of input.assignments) {
+      await tx.customMatchParticipant.update({
         where: { matchId_userId: { matchId, userId: assignment.userId } },
         data: {
           assignedTeam: assignment.assignedTeam,
           assignedPosition: assignment.assignedPosition,
         },
-      }),
-    ),
-  );
+      });
+    }
+  });
 
   return buildMatchDetail(await findMatchOrThrow(matchId));
 }
@@ -442,6 +485,11 @@ export async function finishMatch(
 
     // 선점한 뒤에 다시 읽음 — 선점 전에 읽은 참가자 명단은 그 사이 [다시 섞기]로 바뀌었을 수 있음
     const participants = await tx.customMatchParticipant.findMany({ where: { matchId } });
+    // 여기서 던지면 트랜잭션째 롤백돼서 선점(FINISHED)도 취소됨 — 팀을 고친 뒤 다시 입력 가능
+    assertTeamsAssigned(
+      participants,
+      "모든 참가자의 팀이 정해져 있고 양 팀에 한 명 이상 있어야 결과를 입력할 수 있습니다.",
+    );
 
     const gameAccountByUserId = new Map<number, { id: number; internalMmr: number } | null>();
     for (const p of participants) {
@@ -508,23 +556,25 @@ export async function finishMatch(
 // 직접 눌렀을 때만 같은 그룹·같은 팀 배정으로 새 내전을 MATCHED 상태로 하나 더 만듦.
 export async function duplicateMatchTeams(matchId: number) {
   const match = await findMatchOrThrow(matchId);
+  // 팀이 안 짜인 모집(WAITING) 내전을 복제하면 팀 없는 참가자로 MATCHED 내전이 생겨서,
+  // 결과 입력 때 전원이 같은 팀으로 계산됐음(2026-12-14).
+  assertTeamsAssigned(match.participants, "팀이 구성된 내전만 같은 팀으로 다음 판을 만들 수 있습니다.");
 
+  // 내전 생성과 참가자 복사를 한 번에 — 따로 하면 중간 실패 시 참가자 없는 MATCHED 내전이 남음
   const nextMatch = await prisma.customMatch.create({
     data: {
       groupId: match.groupId,
       gameId: match.gameId,
       createdBy: match.createdBy,
       status: "MATCHED",
+      participants: {
+        create: match.participants.map((p) => ({
+          userId: p.userId,
+          assignedTeam: p.assignedTeam,
+          assignedPosition: p.assignedPosition,
+        })),
+      },
     },
-  });
-
-  await prisma.customMatchParticipant.createMany({
-    data: match.participants.map((p) => ({
-      matchId: nextMatch.id,
-      userId: p.userId,
-      assignedTeam: p.assignedTeam,
-      assignedPosition: p.assignedPosition,
-    })),
   });
 
   return getMatchById(nextMatch.id);
