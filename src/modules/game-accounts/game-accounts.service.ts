@@ -623,16 +623,23 @@ export async function recomputePositionStats(gameAccountId: number, db: Prisma.T
     const rankedGames = allRiotGames.filter((p) => p.match.queueType === "RANKED_SOLO_5x5");
     const riotGames = rankedGames.length > 0 ? rankedGames : allRiotGames;
 
+    const riotRecords = riotGames.map((p) => ({ win: p.win, performanceScore: p.performanceScore }));
     const { gamesPlayed, winRate, avgPerformanceScore } = summarizePositionGames([
-      ...riotGames.map((p) => ({ win: p.win, performanceScore: p.performanceScore })),
+      ...riotRecords,
       ...(customByPosition.get(position) ?? []),
     ]);
     const positionMmr = calculatePositionMmr({ baselineMmr, gamesPlayed, winRate, avgPerformanceScore });
+    // 라이엇 매치만의 기록 — 그룹별 라인 MMR은 이것에 그 그룹 내전만 더해서 계산함(v6).
+    // 내전은 퍼포먼스가 없어서 평균 퍼포먼스는 위 avgPerformanceScore와 같음.
+    const riotGamesPlayed = riotRecords.length;
+    const riotWins = riotRecords.filter((r) => r.win).length;
+    const riotPerformanceAvg = avgPerformanceScore;
+    const values = { gamesPlayed, winRate, positionMmr, riotGamesPlayed, riotWins, riotPerformanceAvg };
 
     const stat = await db.userPositionStat.upsert({
       where: { gameAccountId_position: { gameAccountId, position } },
-      update: { gamesPlayed, winRate, positionMmr },
-      create: { gameAccountId, position, gamesPlayed, winRate, positionMmr },
+      update: values,
+      create: { gameAccountId, position, ...values },
     });
     results.push(stat);
   }

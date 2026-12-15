@@ -39,7 +39,10 @@ export function officialTierToScore(officialTier: string | null): number {
 // 0이 되도록 변경 — v3에선 주력 라인도 대부분 전체 MMR보다 낮게 나왔음.
 // v5(2026-12-06): 내전에서 맡은 라인(assigned_position)의 승패도 그 라인 기록(판수/승률)에
 // 포함 — 예전엔 내전 결과가 전체 MMR로만 들어가서 모든 라인이 똑같이 움직였음.
-export const CURRENT_MMR_VERSION = 5;
+// v6(2026-12-14): 그룹별 MMR — user_position_stats에 라이엇 매치만의 판수/승수/평균 퍼포먼스를
+// 따로 저장(riot_*). 그룹 티어표·팀 구성은 이것 + 그 그룹 내전만으로 계산(groupRatings.ts).
+// 계정 전체 internal_mmr 공식은 그대로이고, backfill은 새 컬럼을 채우려고 돌림.
+export const CURRENT_MMR_VERSION = 6;
 
 // 라이엇 공식 티어가 internal_mmr 출발점(1000)을 얼마나 끌어당기는지. 0.2면
 // 챌린저(3900)는 1580, 아이언 IV(0)는 800에서 출발.

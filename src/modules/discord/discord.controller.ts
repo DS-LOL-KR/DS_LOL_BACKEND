@@ -7,11 +7,14 @@ import {
   buildLatestMatchReply,
   buildPlayerStatsReply,
   buildTierTableReply,
+  handleResultsButton,
   handleTierButton,
   verifyDiscordOAuthState,
 } from "./discord.service";
 import { DEFAULT_RECRUIT_SIZE, handleRecruitButton, startRecruit } from "./discordRecruit.service"; // /내전모집 + 모집 버튼
 import { handleMatchButton, handleRateInteraction } from "./discordMatch.service"; // 팀·결과 카드 버튼 + 매너 평가
+import { respondWithinDeadline } from "./discordDeferred"; // 3초 제한 안전장치(늦으면 미뤘다가 전달)
+import { trackCard } from "./discordCardSync"; // 응답이 내전 카드면 메시지 위치 기록(웹에서 바뀌면 봇이 고침)
 import {
   DISCORD_EPHEMERAL_FLAG,
   type DiscordInteraction,
@@ -78,70 +81,68 @@ export async function handleInteraction(req: Request, res: Response, next: NextF
       return;
     }
 
-    // type 2(APPLICATION_COMMAND) — 실제 슬래시 명령어 실행.
-    if (body.type === 2) {
-      const guildId = body.guild_id;
-      const commandName = body.data?.name;
-      const discordUserId = getDiscordUserId(body);
-
-      // /내전모집은 버튼이 붙은 메시지를 통째로 돌려줘서 아래 content 한 줄짜리 흐름과 따로 처리
-      if (commandName === "내전모집" && guildId && discordUserId) {
-        const size = getNumberOptionValue(body.data, "인원") ?? DEFAULT_RECRUIT_SIZE;
-        res.status(200).json(await startRecruit(guildId, discordUserId, size));
-        return;
-      }
-
-      // 결과는 임베드, "서버 안에서만 돼요" 같은 안내는 누른 사람에게만 보이는 짧은 글
-      const onlyYou = (content: string): DiscordMessageData => ({ content, flags: DISCORD_EPHEMERAL_FLAG });
-      let data: DiscordMessageData;
-      if (!guildId) {
-        data = onlyYou("이 명령어는 서버(길드) 안에서만 사용할 수 있어요.");
-      } else if (commandName === "티어표") {
-        data = await buildTierTableReply(guildId, discordUserId);
-      } else if (commandName === "전적") {
-        const nickname = getOptionValue(body.data, "닉네임");
-        data = nickname ? await buildPlayerStatsReply(guildId, nickname) : onlyYou("닉네임을 입력해 주세요.");
-      } else if (commandName === "내전결과") {
-        data = await buildLatestMatchReply(guildId);
-      } else {
-        logger.error("Unknown discord slash command", { commandName });
-        data = onlyYou("아직 지원하지 않는 명령어예요.");
-      }
-
-      res.status(200).json({ type: 4, data } satisfies DiscordInteractionResponse);
-      return;
-    }
-
-    // type 3(MESSAGE_COMPONENT) — 모집 메시지·팀/결과 카드의 버튼, 매너 평가 선택 메뉴.
-    if (body.type === 3) {
-      const guildId = body.guild_id;
-      const discordUserId = getDiscordUserId(body);
-      const customId = body.data?.custom_id;
-      if (guildId && discordUserId && customId) {
-        if (customId.startsWith("recruit:")) {
-          res.status(200).json(await handleRecruitButton(guildId, discordUserId, customId));
-          return;
-        }
-        if (customId.startsWith("match:")) {
-          res.status(200).json(await handleMatchButton(guildId, discordUserId, customId));
-          return;
-        }
-        if (customId.startsWith("tier:")) {
-          res.status(200).json(await handleTierButton(guildId, discordUserId, customId));
-          return;
-        }
-        if (customId.startsWith("rate:")) {
-          res.status(200).json(await handleRateInteraction(guildId, discordUserId, customId, body.data?.values));
-          return;
-        }
-      }
-    }
-
-    // 우리가 다루지 않는 인터랙션 — 조용히 PONG만.
-    res.status(200).json({ type: 1 } satisfies DiscordInteractionResponse);
+    // 3초 제한 안전장치 — 2초 안에 끝나면 바로 응답, 넘으면 미뤘다가 끝나는 대로 전달
+    await respondWithinDeadline(res, body, async () => {
+      const response = await routeInteraction(body);
+      trackCard(body, response);
+      return response;
+    });
   } catch (err) {
     next(err);
   }
+}
+
+// 명령어/버튼을 처리해서 디스코드에 보낼 응답을 만듦. 응답을 바로 보낼지 미룰지는
+// respondWithinDeadline이 정함 — 여기선 결과만 돌려줌.
+async function routeInteraction(body: DiscordInteraction): Promise<DiscordInteractionResponse> {
+  // type 2(APPLICATION_COMMAND) — 실제 슬래시 명령어 실행.
+  if (body.type === 2) {
+    const guildId = body.guild_id;
+    const commandName = body.data?.name;
+    const discordUserId = getDiscordUserId(body);
+
+    // /내전모집은 버튼이 붙은 메시지를 통째로 돌려줘서 아래 content 한 줄짜리 흐름과 따로 처리
+    if (commandName === "내전모집" && guildId && discordUserId) {
+      const size = getNumberOptionValue(body.data, "인원") ?? DEFAULT_RECRUIT_SIZE;
+      return startRecruit(guildId, discordUserId, size);
+    }
+
+    // 결과는 임베드, "서버 안에서만 돼요" 같은 안내는 누른 사람에게만 보이는 짧은 글
+    const onlyYou = (content: string): DiscordMessageData => ({ content, flags: DISCORD_EPHEMERAL_FLAG });
+    let data: DiscordMessageData;
+    if (!guildId) {
+      data = onlyYou("이 명령어는 서버(길드) 안에서만 사용할 수 있어요.");
+    } else if (commandName === "티어표") {
+      data = await buildTierTableReply(guildId, discordUserId);
+    } else if (commandName === "전적") {
+      const nickname = getOptionValue(body.data, "닉네임");
+      data = nickname ? await buildPlayerStatsReply(guildId, nickname) : onlyYou("닉네임을 입력해 주세요.");
+    } else if (commandName === "내전결과") {
+      data = await buildLatestMatchReply(guildId);
+    } else {
+      logger.error("Unknown discord slash command", { commandName });
+      data = onlyYou("아직 지원하지 않는 명령어예요.");
+    }
+
+    return { type: 4, data };
+  }
+
+  // type 3(MESSAGE_COMPONENT) — 모집 메시지·팀/결과 카드의 버튼, 매너 평가 선택 메뉴.
+  if (body.type === 3) {
+    const guildId = body.guild_id;
+    const discordUserId = getDiscordUserId(body);
+    const customId = body.data?.custom_id;
+    if (guildId && discordUserId && customId) {
+      if (customId.startsWith("recruit:")) return handleRecruitButton(guildId, discordUserId, customId);
+      if (customId.startsWith("match:")) return handleMatchButton(guildId, discordUserId, customId);
+      if (customId.startsWith("results:")) return handleResultsButton(guildId, customId);
+      if (customId.startsWith("tier:")) return handleTierButton(guildId, discordUserId, customId);
+      if (customId.startsWith("rate:")) return handleRateInteraction(guildId, discordUserId, customId, body.data?.values);
+    }
+  }
+
+  // 우리가 다루지 않는 인터랙션 — 조용히 PONG만.
+  return { type: 1 };
 }
 
 // GET /api/discord/oauth/callback

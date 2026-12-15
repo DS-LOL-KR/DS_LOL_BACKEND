@@ -5,6 +5,7 @@ import { env } from "../../config/env"; // GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI,
 import { AppError } from "../../lib/AppError"; // 구글 인증 실패를 401로 명확하게 표현하기 위해 사용
 import type { GoogleCallbackQuery } from "./auth.schema"; // 콜백 쿼리(code)의 형태를 명시하기 위해 사용
 import { withTimeout } from "../../lib/withTimeout"; // 구글/DB 호출이 멈춰도 로그인 화면이 무한 로딩되지 않게 단계별 시간 제한
+import { NICKNAME_MAX } from "../users/users.schema"; // 가입 때 기본 닉네임(구글 이름/이메일)도 프로필 수정 한도에 맞춤
 
 // GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI를 하나로 묶은 구글 전용 클라이언트.
 // 요청마다 새로 만들 필요 없어서 모듈 로드 시 한 번만 생성해 재사용.
@@ -16,8 +17,10 @@ const oauth2Client = new OAuth2Client(
 
 // 기능명세서: "로그인" — 구글 OAuth로 로그인
 // API 명세서: GET /auth/google
-export async function buildGoogleAuthUrl(): Promise<string> {
+// state: 컨트롤러가 만들어 쿠키에도 넣어둔 랜덤 값 — 구글이 콜백에 그대로 돌려줌
+export async function buildGoogleAuthUrl(state: string): Promise<string> {
   return oauth2Client.generateAuthUrl({
+    state,
     // 로그인 시점의 프로필만 필요하고 이후에 구글 API를 대신 호출할 일이 없어서,
     // refresh_token까지 받는 "offline"이 아니라 "online"이면 충분함.
     access_type: "online",
@@ -71,7 +74,7 @@ export async function handleGoogleCallback(
       update: {},
       create: {
         email: payload.email,
-        nickname: payload.name ?? payload.email,
+        nickname: (payload.name ?? payload.email).slice(0, NICKNAME_MAX),
         profileImageUrl: payload.picture,
       },
     }),

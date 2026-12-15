@@ -3,9 +3,14 @@ import { prisma } from "../../config/prisma"; // groups 테이블에서 guild_id
 import { env } from "../../config/env"; // DISCORD_APPLICATION_ID, DISCORD_OAUTH_REDIRECT_URI, JWT_SECRET
 import { AppError } from "../../lib/AppError"; // 설정 누락/state 위조·만료를 명확한 에러로 표현하기 위해 사용
 import { listTiers } from "../tiers/tiers.service"; // /티어표
-import { listMatchesForGroup, getMatchById } from "../matches/matches.service"; // /내전결과
+import { getMatchById } from "../matches/matches.service"; // /내전결과
 import { buildMatchResultEmbed, EMBED_COLOR, fieldValue } from "../../lib/discordEmbeds"; // 임베드 디자인(웹후크 알림과 공용)
-import { DISCORD_EPHEMERAL_FLAG, type DiscordInteractionResponse, type DiscordMessageData } from "./discord.types";
+import {
+  DISCORD_EPHEMERAL_FLAG,
+  type DiscordActionRow,
+  type DiscordInteractionResponse,
+  type DiscordMessageData,
+} from "./discord.types";
 import {
   buildMyRankContent,
   buildTierCard,
@@ -56,7 +61,9 @@ export function buildDiscordBotInviteUrl(groupId: number): string {
     scope: "bot applications.commands",
     // 슬래시 명령어 응답은 인터랙션 응답 자체로 처리돼서 봇에 채널 권한이 따로
     // 필요 없음 — 최소 권한(0)으로 초대.
-    permissions: "0",
+    // 채널 보기 + 메시지 보내기 + 링크 임베드 + 메시지 기록 보기 — 웹에서 바뀐 내전 카드를 봇이 직접
+    // 고치려면 그 채널을 볼 수 있어야 함(2026-12-14, 예전엔 0이라 버튼 응답만 가능했음)
+    permissions: "84992",
     redirect_uri: env.DISCORD_OAUTH_REDIRECT_URI,
     response_type: "code",
     state,
@@ -210,23 +217,95 @@ export async function buildPlayerStatsReply(guildId: string, nicknameQuery: stri
   };
 }
 
-// 기능명세서: "내전 기록 조회" 디스코드 버전 — /내전결과 (가장 최근에 끝난 판)
+// /내전결과 카드의 [◀ 이전 판] [n / 전체] [다음 판 ▶] 버튼(2026-12-14) — 예전엔 가장 최근
+// 판 하나만 보여서 지난 결과를 볼 방법이 없었음. 버튼에 보여줄 내전 ID를 직접 담아서,
+// 그 사이 새 판이 끝나도 보던 판 기준으로 앞뒤가 유지됨.
+// custom_id: "results:show:<matchId>", 눌러도 아무 일 없는 자리(끝에 닿은 버튼/쪽수)는
+// "results:noop:<prev|page|next>" — 한 메시지 안에서 custom_id가 겹치면 안 돼서 나눔.
+export function buildResultsNavButtons(
+  olderId: number | null,
+  newerId: number | null,
+  position: number,
+  total: number,
+): DiscordActionRow[] {
+  return [
+    {
+      type: 1,
+      components: [
+        {
+          type: 2,
+          style: 2,
+          label: "이전 판",
+          emoji: { name: "◀️" },
+          custom_id: olderId ? `results:show:${olderId}` : "results:noop:prev",
+          disabled: olderId === null,
+        },
+        { type: 2, style: 2, label: `${position} / ${total}`, custom_id: "results:noop:page", disabled: true },
+        {
+          type: 2,
+          style: 2,
+          label: "다음 판",
+          emoji: { name: "▶️" },
+          custom_id: newerId ? `results:show:${newerId}` : "results:noop:next",
+          disabled: newerId === null,
+        },
+      ],
+    },
+  ];
+}
+
+export function parseResultsCustomId(customId: string): number | null {
+  const m = /^results:show:(\d+)$/.exec(customId);
+  return m ? Number(m[1]) : null;
+}
+
+const noResults = (groupName: string, description: string): DiscordMessageData => ({
+  embeds: [{ title: `🏆 ${groupName} 내전 결과`, description, color: EMBED_COLOR.gray }],
+});
+
+// 이 그룹의 끝난 내전 중 matchId 판(없으면 가장 최근 판)의 결과 카드. 순서는 오래된 판이
+// 1번 — [◀ 이전 판]이 더 예전 판, [다음 판 ▶]이 더 최근 판.
+async function buildMatchResultPage(group: { id: number; name: string }, matchId?: number): Promise<DiscordMessageData> {
+  // 그룹 내전 수가 많아야 수백 판이라 ID만 한 번에 읽어서 위치를 계산함
+  const finished = await prisma.customMatch.findMany({
+    where: { groupId: group.id, status: "FINISHED", winningTeam: { not: null } },
+    select: { id: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  if (finished.length === 0) return noResults(group.name, "아직 종료된 내전이 없어요.");
+
+  const index = matchId === undefined ? finished.length - 1 : finished.findIndex((m) => m.id === matchId);
+  if (index === -1) return noResults(group.name, "이미 삭제됐거나 없는 내전이에요.");
+
+  const detail = await getMatchById(finished[index].id);
+  return {
+    embeds: [buildMatchResultEmbed(detail.id, detail.winningTeam!, detail.participants, detail.createdAt)],
+    components: buildResultsNavButtons(
+      finished[index - 1]?.id ?? null,
+      finished[index + 1]?.id ?? null,
+      index + 1,
+      finished.length,
+    ),
+  };
+}
+
+// 기능명세서: "내전 기록 조회" 디스코드 버전 — /내전결과 (가장 최근에 끝난 판부터)
 export async function buildLatestMatchReply(guildId: string): Promise<DiscordMessageData> {
   const group = await findGroupByGuildId(guildId);
   if (!group) return NOT_LINKED_NOTICE;
+  return buildMatchResultPage(group);
+}
 
-  // listMatchesForGroup은 createdAt 내림차순이라 맨 앞이 최신 — 그중 FINISHED만.
-  const matches = await listMatchesForGroup(group.id);
-  const latestFinished = matches.find((m) => m.status === "FINISHED");
-  if (!latestFinished) {
-    return {
-      embeds: [{ title: `🏆 ${group.name} 내전 결과`, description: "아직 종료된 내전이 없어요.", color: EMBED_COLOR.gray }],
-    };
-  }
+// [◀ 이전 판]/[다음 판 ▶] — 같은 메시지를 그 판 결과로 바꿈(type 7). 보기만 하는 버튼이라
+// 계정 연결 없이 그 서버에 있는 누구나 넘길 수 있음(/내전결과 명령어와 같은 기준).
+export async function handleResultsButton(guildId: string, customId: string): Promise<DiscordInteractionResponse> {
+  const matchId = parseResultsCustomId(customId);
+  if (matchId === null) return { type: 6 }; // 비활성 버튼 — 혹시 눌려도 아무것도 안 바꿈
 
-  const detail = await getMatchById(latestFinished.id);
-  if (!detail.winningTeam) {
-    return { embeds: [{ title: `🏆 ${group.name} 내전 결과`, description: "승리팀 기록이 없어요.", color: EMBED_COLOR.gray }] };
-  }
-  return { embeds: [buildMatchResultEmbed(detail.id, detail.winningTeam, detail.participants, detail.createdAt)] };
+  const group = await findGroupByGuildId(guildId);
+  if (!group) return { type: 4, data: NOT_LINKED_NOTICE };
+
+  const page = await buildMatchResultPage(group, matchId);
+  if (!page.components) return ephemeral(page.embeds?.[0]?.description ?? "결과를 찾을 수 없어요.");
+  return { type: 7, data: page };
 }

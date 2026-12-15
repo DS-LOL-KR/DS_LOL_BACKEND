@@ -42,6 +42,12 @@ const envSchema = z.object({
 
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
 
+  // 요청 횟수 제한(rate limit)에서 사용자를 구분할 진짜 IP가 담긴 헤더 이름. Cloudflare 터널 뒤라면
+  // "cf-connecting-ip" — 안 쓰면 모든 요청이 터널(같은 IP)에서 온 걸로 보여서 한 명이 한도를 쓰면 전원이
+  // 막힘. 서버 포트가 터널로만 열려 있을 때만 넣을 것(직접 접속되면 누구나 헤더를 꾸며낼 수 있음).
+  // 비워두면 연결된 주소(req.ip)를 씀(2026-12-14).
+  CLIENT_IP_HEADER: z.string().optional(),
+
   // 프로필 이미지를 S3(또는 R2 등 S3 호환 스토리지)에 저장하려면 이 4개를 전부
   // 채워야 함 — 하나라도 비어있으면 지금처럼 로컬 디스크 저장으로 동작함
   // (2026-09-09, AWS 계정 연결 전이라 당장은 로컬 디스크 그대로 씀). optional로
