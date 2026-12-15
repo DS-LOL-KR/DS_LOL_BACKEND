@@ -1,0 +1,79 @@
+# PR과 push마다 타입체크·테스트·마이그레이션을 확인함(2026-12-15 추가).
+# 배포는 여기서 안 함 — 운영은 맥북에서 직접(README.local.md).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request: # base 브랜치 상관없이 — 다른 PR 위에 쌓은 PR도 검사
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ds_lol_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # src/config/env.ts가 필수값을 검사해서 가짜 값이라도 있어야 앱이 뜸. 테스트는 DB나
+    # 외부 API를 부르지 않음. DB는 아래 마이그레이션 단계에서만 씀.
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ds_lol_ci
+      SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ds_lol_ci_shadow
+      JWT_SECRET: ci-only-not-a-secret
+      GOOGLE_CLIENT_ID: ci.apps.googleusercontent.com
+      GOOGLE_CLIENT_SECRET: ci
+      GOOGLE_REDIRECT_URI: http://localhost:4000/api/auth/google/callback
+      RIOT_API_KEY: RGAPI-ci
+      CORS_ORIGIN: http://localhost:5173
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20 # Dockerfile(node:20-alpine)과 맞춤
+          cache: npm
+
+      - run: npm ci
+
+      - name: Prisma Client 생성
+        run: npx prisma generate
+
+      - name: 타입체크 (tsc)
+        run: npm run build
+
+      - name: 테스트 (vitest)
+        run: npx vitest run
+
+      - name: 마이그레이션을 빈 DB에 처음부터 적용
+        run: npx prisma migrate deploy
+
+      - name: schema.prisma와 마이그레이션이 어긋나지 않는지
+        run: |
+          psql "postgresql://postgres:postgres@localhost:5432/postgres" -c "CREATE DATABASE ds_lol_ci_shadow"
+          npx prisma migrate diff \
+            --from-migrations prisma/migrations \
+            --to-schema-datamodel prisma/schema.prisma \
+            --shadow-database-url "$SHADOW_DATABASE_URL" \
+            --exit-code
