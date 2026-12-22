@@ -42,7 +42,8 @@ export function officialTierToScore(officialTier: string | null): number {
 // v6(2026-12-14): 그룹별 MMR — user_position_stats에 라이엇 매치만의 판수/승수/평균 퍼포먼스를
 // 따로 저장(riot_*). 그룹 티어표·팀 구성은 이것 + 그 그룹 내전만으로 계산(groupRatings.ts).
 // 계정 전체 internal_mmr 공식은 그대로이고, backfill은 새 컬럼을 채우려고 돌림.
-export const CURRENT_MMR_VERSION = 6;
+// v7(2026-12-22): 챔프 폭 보정(championPoolAdjustment) — 원챔은 낮추고 여러 챔프를 쓰는 사람은 높임.
+export const CURRENT_MMR_VERSION = 7;
 
 // 라이엇 공식 티어가 internal_mmr 출발점(1000)을 얼마나 끌어당기는지. 0.2면
 // 챌린저(3900)는 1580, 아이언 IV(0)는 800에서 출발.
@@ -55,11 +56,48 @@ const MANNER_MMR_PER_POINT = 10;
 // 더 크게 반영되게 하려는 의도.
 const PERFORMANCE_TO_MMR_FACTOR = 0.2;
 
-// 매치 하나의 performanceScore가 internal_mmr에 반영되는 양. 동기화 시점의 증분
-// 반영(game-accounts.service.ts)과 전체 재합산(calculateInternalMmr) 양쪽에서 같은
-// 반올림을 써야 두 값이 어긋나지 않음.
+// 매치 하나의 performanceScore가 internal_mmr에 반영되는 양.
 export function performanceScoreToMmrDelta(performanceScore: number): number {
   return Math.round(performanceScore * PERFORMANCE_TO_MMR_FACTOR);
+}
+
+// 챔프 폭 보정(v7). 내전은 상대를 알고 밴하니까 원챔은 주챔이 막히면 플레가 골드 정도로
+// 떨어진다는 의견을 반영함. 티어 한 단계(400점)는 internal_mmr로 400 × TIER_WEIGHT = 80점이라
+// 최대 감점이 정확히 "한 티어". 많이 쓰는 것 자체가 실력은 아니라서 가점은 그 절반까지만.
+const CHAMPION_POOL_MAX_PENALTY = 400 * TIER_WEIGHT;
+const CHAMPION_POOL_MAX_BONUS = CHAMPION_POOL_MAX_PENALTY / 2;
+// 실질 챔프 수(effectiveChampionCount) 기준: 2 이하면 최대 감점, 5면 0, 10 이상이면 최대 가점.
+const CHAMPION_POOL_NARROW = 2;
+const CHAMPION_POOL_NEUTRAL = 5;
+const CHAMPION_POOL_WIDE = 10;
+// 판수가 적으면 우연히 좁거나 넓어 보일 수 있어서, 이 판수까지는 비례해서만 반영함.
+const CHAMPION_POOL_CONFIDENT_GAMES = 30;
+// 챔프 폭은 최근 이만큼의 판으로만 봄 — 예전에 원챔이었어도 폭을 넓히면 점수가 따라오게.
+export const CHAMPION_POOL_RECENT_GAMES = 100;
+
+// "실질적으로 몇 챔프를 쓰는지" = 1 / Σ(챔프별 판수 비율²). 단순 챔프 개수와 달리 한두 판
+// 찍먹한 챔프는 거의 안 세어짐. 한 챔프만 하면 1, 4챔프를 똑같이 하면 4, 60%가 한 챔프면
+// 나머지를 아무리 다양하게 해도 3 아래.
+export function effectiveChampionCount(gamesPerChampion: number[]): number {
+  const total = gamesPerChampion.reduce((sum, n) => sum + n, 0);
+  if (total === 0) return 0;
+  return 1 / gamesPerChampion.reduce((sum, n) => sum + (n / total) ** 2, 0);
+}
+
+// championIds: 판마다 쓴 챔피언(중복 포함). -80 ~ +40.
+export function championPoolAdjustment(championIds: number[]): number {
+  if (championIds.length === 0) return 0;
+  const games = new Map<number, number>();
+  for (const id of championIds) games.set(id, (games.get(id) ?? 0) + 1);
+  const count = effectiveChampionCount([...games.values()]);
+
+  const raw =
+    count < CHAMPION_POOL_NEUTRAL
+      ? -CHAMPION_POOL_MAX_PENALTY *
+        Math.min(1, (CHAMPION_POOL_NEUTRAL - count) / (CHAMPION_POOL_NEUTRAL - CHAMPION_POOL_NARROW))
+      : CHAMPION_POOL_MAX_BONUS *
+        Math.min(1, (count - CHAMPION_POOL_NEUTRAL) / (CHAMPION_POOL_WIDE - CHAMPION_POOL_NEUTRAL));
+  return raw * Math.min(1, championIds.length / CHAMPION_POOL_CONFIDENT_GAMES);
 }
 
 export interface InternalMmrInputs {
@@ -69,6 +107,8 @@ export interface InternalMmrInputs {
   customMatchMmrChangeSum: number;
   // 동기화된 매치들의 performanceScoreToMmrDelta 합
   performanceMmrDeltaSum: number;
+  // championPoolAdjustment 결과
+  championPoolAdjustment: number;
 }
 
 // 기능명세서: "전체 티어선정" — "전적 + 티어 + 사용자 평가를 이용해 그룹 안에
@@ -82,7 +122,11 @@ export function calculateInternalMmr(inputs: InternalMmrInputs): number {
   const tierBase = 1000 + (officialTierToScore(inputs.officialTier) - 1000) * TIER_WEIGHT;
   const mannerAdjustment = (inputs.mannerScore - 3.5) * MANNER_MMR_PER_POINT;
   return Math.round(
-    tierBase + mannerAdjustment + inputs.customMatchMmrChangeSum + inputs.performanceMmrDeltaSum,
+    tierBase +
+      mannerAdjustment +
+      inputs.customMatchMmrChangeSum +
+      inputs.performanceMmrDeltaSum +
+      inputs.championPoolAdjustment,
   );
 }
 

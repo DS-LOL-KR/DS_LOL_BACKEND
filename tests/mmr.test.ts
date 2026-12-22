@@ -2,13 +2,15 @@ import { describe, expect, it } from "vitest"; // 테스트 러너의 기본 함
 import {
   calculateInternalMmr,
   calculatePositionMmr,
+  championPoolAdjustment,
+  effectiveChampionCount,
   officialTierToScore,
   unplayedPositionMmr,
   performanceScoreToMmrDelta,
   summarizePositionGames,
 } from "../src/lib/mmr"; // 테스트 대상 MMR 공식
 
-const noHistory = { mannerScore: 3.5, customMatchMmrChangeSum: 0, performanceMmrDeltaSum: 0 };
+const noHistory = { mannerScore: 3.5, customMatchMmrChangeSum: 0, performanceMmrDeltaSum: 0, championPoolAdjustment: 0 };
 
 describe("officialTierToScore", () => {
   it("maps SILVER II and unranked to the 1000 baseline", () => {
@@ -39,15 +41,55 @@ describe("calculateInternalMmr", () => {
       mannerScore: 3.5,
       customMatchMmrChangeSum: 200,
       performanceMmrDeltaSum: -15,
+      championPoolAdjustment: 0,
     });
     expect(mmr).toBe(1185);
   });
 
   it("moves only by the manner score difference, not on every evaluation", () => {
-    const base = { officialTier: "SILVER II", customMatchMmrChangeSum: 200, performanceMmrDeltaSum: 0 };
+    const base = {
+      officialTier: "SILVER II",
+      customMatchMmrChangeSum: 200,
+      performanceMmrDeltaSum: 0,
+      championPoolAdjustment: 0,
+    };
     expect(calculateInternalMmr({ ...base, mannerScore: 3.5 })).toBe(1200);
     expect(calculateInternalMmr({ ...base, mannerScore: 5 })).toBe(1215);
     expect(calculateInternalMmr({ ...base, mannerScore: 1 })).toBe(1175);
+  });
+});
+
+describe("championPoolAdjustment", () => {
+  // [챔프별 판수] → 판마다 쓴 챔피언 ID 목록
+  const played = (...games: number[]) => games.flatMap((n, id) => Array<number>(n).fill(id + 1));
+
+  it("counts champions by how much they are actually played", () => {
+    expect(effectiveChampionCount([50])).toBe(1);
+    expect(effectiveChampionCount([10, 10, 10, 10])).toBeCloseTo(4);
+    // 80%가 한 챔프면 나머지 10챔프를 한 판씩 찍먹해도 원챔
+    expect(effectiveChampionCount([40, ...Array<number>(10).fill(1)])).toBeLessThan(2);
+    expect(effectiveChampionCount([])).toBe(0);
+  });
+
+  it("drops a one-trick by exactly one tier (platinum → gold)", () => {
+    const platinumOneTrick = calculateInternalMmr({
+      officialTier: "PLATINUM IV",
+      ...noHistory,
+      championPoolAdjustment: championPoolAdjustment(played(50)),
+    });
+    expect(platinumOneTrick).toBe(calculateInternalMmr({ officialTier: "GOLD IV", ...noHistory }));
+  });
+
+  it("leaves a 5-champion pool alone and raises wider pools up to +40", () => {
+    expect(championPoolAdjustment(played(10, 10, 10, 10, 10))).toBeCloseTo(0);
+    expect(championPoolAdjustment(played(...Array<number>(7).fill(10)))).toBeCloseTo(16);
+    expect(championPoolAdjustment(played(...Array<number>(40).fill(2)))).toBeCloseTo(40);
+  });
+
+  it("applies only partly when there are few games", () => {
+    expect(championPoolAdjustment([])).toBe(0);
+    expect(championPoolAdjustment(played(3))).toBeCloseTo(-8);
+    expect(championPoolAdjustment(played(15))).toBeCloseTo(-40);
   });
 });
 
