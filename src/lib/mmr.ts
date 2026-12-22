@@ -43,7 +43,12 @@ export function officialTierToScore(officialTier: string | null): number {
 // 따로 저장(riot_*). 그룹 티어표·팀 구성은 이것 + 그 그룹 내전만으로 계산(groupRatings.ts).
 // 계정 전체 internal_mmr 공식은 그대로이고, backfill은 새 컬럼을 채우려고 돌림.
 // v7(2026-12-22): 챔프 폭 보정(championPoolAdjustment) — 원챔은 낮추고 여러 챔프를 쓰는 사람은 높임.
-export const CURRENT_MMR_VERSION = 7;
+// v8(2026-12-22): 다시하기로 끝난 판(MIN_COUNTED_GAME_SECONDS 미만)을 승패·퍼포먼스·챔프 폭에서 제외.
+export const CURRENT_MMR_VERSION = 8;
+
+// 이보다 짧은 라이엇 매치는 다시하기로 보고 안 셈. 1~4분 만에 끝난 판도 라이엇은 승/패를 주고, 분당
+// 지표는 거의 0끼리의 비교라 퍼포먼스가 ±50까지 튀었음(운영 데이터 라인전 1,147판 중 27판).
+export const MIN_COUNTED_GAME_SECONDS = 300;
 
 // 라이엇 공식 티어가 internal_mmr 출발점(1000)을 얼마나 끌어당기는지. 0.2면
 // 챌린저(3900)는 1580, 아이언 IV(0)는 800에서 출발.

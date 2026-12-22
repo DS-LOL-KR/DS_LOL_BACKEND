@@ -1,4 +1,5 @@
 import { z } from "zod"; // 요청 바디 검증 스키마를 정의하기 위해 사용
+import { idSchema } from "../../lib/ids"; // int4 범위까지 확인하는 id 검증
 
 // 입력칸 최대 길이. 예전엔 최소 1자만 검사해서 본문 한도(100KB) 가까운 이름도 저장돼
 // 티어표·디스코드 카드가 깨질 수 있었음(2026-12-14). 운영 데이터 최대 5자.
@@ -10,7 +11,7 @@ const INVITE_CODE_LENGTH = 8;
 // API 명세서: POST /groups
 export const createGroupSchema = z.object({
   name: z.string().trim().min(1).max(GROUP_NAME_MAX),
-  gameId: z.number().int().positive(), // ERD: groups.game_id ("이 그룹이 내전하는 게임 종목")
+  gameId: idSchema, // ERD: groups.game_id ("이 그룹이 내전하는 게임 종목")
 });
 
 export type CreateGroupInput = z.infer<typeof createGroupSchema>;
@@ -32,7 +33,7 @@ export type JoinGroupInput = z.infer<typeof joinGroupSchema>;
 // 기능명세서: "그룹장 위임"
 // API 명세서: PATCH /groups/:id/owner
 export const transferOwnerSchema = z.object({
-  newOwnerId: z.number().int().positive(),
+  newOwnerId: idSchema,
 });
 
 export type TransferOwnerInput = z.infer<typeof transferOwnerSchema>;

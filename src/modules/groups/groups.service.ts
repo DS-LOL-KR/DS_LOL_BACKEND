@@ -45,19 +45,29 @@ export async function createGroup(ownerId: number, input: CreateGroupInput) {
   throw new AppError(500, "초대 코드 생성에 실패했습니다. 다시 시도해주세요.");
 }
 
+// 웹후크 URL은 아는 사람은 누구나 그 채널에 글을 쓸 수 있는 비밀값이라 그룹장에게만 내려줌. 예전엔
+// 그룹 조회 응답에 그대로 있어서 멤버 전원이 볼 수 있었음(2026-12-22).
+export function hideWebhookFromMembers<T extends { ownerId: number; discordWebhookUrl: string | null }>(
+  group: T,
+  viewerId: number,
+): T {
+  return group.ownerId === viewerId ? group : { ...group, discordWebhookUrl: null };
+}
+
 // API 명세서: GET /groups
 // "내가 속한 그룹만" vs "전체 그룹" 중 명세서에 상세가 없어, group_members
 // 기준으로 내가 속한 그룹만 보여주는 쪽으로 결정.
 export async function listGroups(userId: number) {
-  return prisma.group.findMany({
+  const groups = await prisma.group.findMany({
     where: { members: { some: { userId } } },
   });
+  return groups.map((group) => hideWebhookFromMembers(group, userId));
 }
 
 // 기능명세서: "그룹원 목록 보기"
 // API 명세서: GET /groups/:id
 // 별도 "멤버 목록" 엔드포인트가 명세서에 없어서, 그룹 상세 조회에 멤버 목록을 포함시킴.
-export async function getGroupById(groupId: number) {
+export async function getGroupById(groupId: number, viewerId: number) {
   const group = await prisma.group.findUnique({
     where: { id: groupId },
     include: {
@@ -71,7 +81,7 @@ export async function getGroupById(groupId: number) {
     throw new AppError(404, "그룹을 찾을 수 없습니다.");
   }
 
-  return group;
+  return hideWebhookFromMembers(group, viewerId);
 }
 
 // 기능명세서: "그룹 삭제"
@@ -122,19 +132,25 @@ export async function transferOwner(groupId: number, input: TransferOwnerInput) 
     throw new AppError(404, "그룹 멤버가 아닌 유저에게는 그룹장을 위임할 수 없습니다.");
   }
 
-  const [updatedGroup] = await prisma.$transaction([
-    prisma.group.update({ where: { id: groupId }, data: { ownerId: input.newOwnerId } }),
-    prisma.groupMember.update({
+  return prisma.$transaction(async (tx) => {
+    // 아직 내가 그룹장일 때만 넘김 — 위임을 동시에 두 번 보내면 그룹장이 둘이 될 수 있었음(2026-12-22)
+    const claimed = await tx.group.updateMany({
+      where: { id: groupId, ownerId: group.ownerId },
+      data: { ownerId: input.newOwnerId },
+    });
+    if (claimed.count === 0) throw new AppError(409, "그 사이 그룹장이 바뀌었습니다. 새로고침 후 다시 시도해 주세요.");
+
+    // 그 사이 탈퇴했으면 P2025(404)로 전부 취소됨
+    await tx.groupMember.update({
       where: { groupId_userId: { groupId, userId: input.newOwnerId } },
       data: { role: "OWNER" },
-    }),
-    prisma.groupMember.update({
+    });
+    await tx.groupMember.update({
       where: { groupId_userId: { groupId, userId: group.ownerId } },
       data: { role: "MEMBER" },
-    }),
-  ]);
-
-  return updatedGroup;
+    });
+    return hideWebhookFromMembers(await tx.group.findUniqueOrThrow({ where: { id: groupId } }), group.ownerId);
+  });
 }
 
 // API 명세서: PATCH /groups/:id/discord-webhook (그룹장 전용, requireGroupOwner
@@ -214,6 +230,12 @@ export async function refreshInviteCode(groupId: number) {
   throw new AppError(500, "초대 코드 재발급에 실패했습니다. 다시 시도해주세요.");
 }
 
+// 역할 확인과 삭제 사이에 그룹장을 넘겨받았으면 지우지 않음 — 그룹장 없는 그룹이 생기지 않게
+async function deleteMemberUnlessOwner(groupId: number, userId: number): Promise<void> {
+  const deleted = await prisma.groupMember.deleteMany({ where: { groupId, userId, role: "MEMBER" } });
+  if (deleted.count === 0) throw new AppError(409, "그 사이 멤버 정보가 바뀌었습니다. 새로고침 후 다시 시도해 주세요.");
+}
+
 // API 명세서: DELETE /groups/:id/members/me — 그룹 탈퇴
 // 정책 결정: 그룹장은 바로 탈퇴할 수 없고, 먼저 그룹장을 위임한 뒤에 탈퇴해야 함
 // (그룹장 없는 그룹이 생기는 걸 방지).
@@ -228,7 +250,7 @@ export async function leaveGroup(groupId: number, userId: number): Promise<void>
     throw new AppError(409, "그룹장은 먼저 그룹장 위임 후 탈퇴할 수 있습니다.");
   }
 
-  await prisma.groupMember.delete({ where: { groupId_userId: { groupId, userId } } });
+  await deleteMemberUnlessOwner(groupId, userId);
 }
 
 // 기능명세서: "그룹 추방" — "그룹 안에 있는 팀원을 추방할 수 있음"
@@ -244,5 +266,5 @@ export async function removeMember(groupId: number, targetUserId: number): Promi
     throw new AppError(409, "그룹장은 추방할 수 없습니다.");
   }
 
-  await prisma.groupMember.delete({ where: { groupId_userId: { groupId, userId: targetUserId } } });
+  await deleteMemberUnlessOwner(groupId, targetUserId);
 }

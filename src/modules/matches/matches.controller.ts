@@ -1,18 +1,10 @@
 import type { Request, Response, NextFunction } from "express"; // Express 컨트롤러 함수 시그니처에 필요한 타입
 import * as matchesService from "./matches.service"; // 실제 내전 생성/팀 구성/평가/MMR 로직은 서비스 계층에 위임
 import { AppError } from "../../lib/AppError"; // :id가 숫자가 아닐 때 400으로 명확하게 막기 위해 사용
-import { myMmrHistoryQuerySchema } from "./matches.schema"; // GET /users/me/mmr-history의 groupId 쿼리 검증용
+import { parseId } from "../../lib/ids"; // URL의 :id 검사(숫자가 아니거나 범위를 넘으면 400)
+import { listMatchesQuerySchema, myMmrHistoryQuerySchema } from "./matches.schema"; // 목록 조회의 쿼리(limit/before/groupId) 검증용
 import { buildMatchResultEmbed, buildTeamsEmbed } from "../../lib/discordEmbeds"; // 디스코드 카드가 없을 때 웹후크 알림 내용
 import { announceMatchChange, getMatchCardRef, markMatchCardDeleted } from "../discord/discordCardSync"; // 디스코드에서 만든 내전이면 그 카드도 같이 고침
-
-function parseId(raw: string, next: NextFunction): number | null {
-  const id = Number(raw);
-  if (!Number.isInteger(id)) {
-    next(new AppError(400, "Invalid id"));
-    return null;
-  }
-  return id;
-}
 
 // POST /groups/:id/matches
 export async function createMatch(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -33,7 +25,13 @@ export async function listMatchesForGroup(req: Request, res: Response, next: Nex
     const groupId = parseId(req.params.id, next);
     if (groupId === null) return;
 
-    const matches = await matchesService.listMatchesForGroup(groupId);
+    const parsed = listMatchesQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      next(new AppError(400, "Validation failed", parsed.error.flatten()));
+      return;
+    }
+
+    const matches = await matchesService.listMatchesForGroup(groupId, parsed.data);
     res.status(200).json({ matches });
   } catch (err) {
     next(err);
@@ -176,7 +174,7 @@ export async function getMyMmrHistory(req: Request, res: Response, next: NextFun
       return;
     }
 
-    const history = await matchesService.getMyMmrHistory(req.user!.id, parsed.data.groupId);
+    const history = await matchesService.getMyMmrHistory(req.user!.id, parsed.data);
     res.status(200).json({ history });
   } catch (err) {
     next(err);

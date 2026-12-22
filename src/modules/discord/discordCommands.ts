@@ -103,15 +103,15 @@ export interface DiscordCommandSyncResult {
 // 때마다 똑같은 목록을 다시 등록하지 않게 하려는 것. 같은 목록을 PUT해도 결과는 같음.
 export async function syncDiscordCommands(): Promise<DiscordCommandSyncResult> {
   const url = commandsUrl();
-  const headers = { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` };
+  const options = { headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` }, timeout: 10_000 };
   const scope = env.DISCORD_TEST_GUILD_ID ? "guild" : "global";
 
-  const { data: registered } = await axios.get<DiscordCommandDefinition[]>(url, { headers });
+  const { data: registered } = await axios.get<DiscordCommandDefinition[]>(url, options);
   if (normalizeDiscordCommands(registered) === normalizeDiscordCommands(DISCORD_COMMANDS)) {
     return { scope, changed: false, names: registered.map((c) => c.name) };
   }
 
-  const { data } = await axios.put<DiscordCommandDefinition[]>(url, DISCORD_COMMANDS, { headers });
+  const { data } = await axios.put<DiscordCommandDefinition[]>(url, DISCORD_COMMANDS, options);
   return { scope, changed: true, names: data.map((c) => c.name) };
 }
 

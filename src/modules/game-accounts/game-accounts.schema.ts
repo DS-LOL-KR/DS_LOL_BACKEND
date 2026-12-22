@@ -1,4 +1,5 @@
 import { z } from "zod"; // 요청 바디 검증 스키마를 정의하기 위해 사용
+import { idSchema } from "../../lib/ids"; // int4 범위까지 확인하는 id 검증
 
 // 기능명세서: 게임 계정을 연결할 때 라이엇 아이디(닉네임#태그)를 입력
 // API 명세서: POST /users/me/game-accounts
@@ -6,7 +7,7 @@ import { z } from "zod"; // 요청 바디 검증 스키마를 정의하기 위�
 // 파라미터로 받음. 저장할 땐 서비스에서 "gameName#tagLine" 형태로 합쳐서
 // ERD의 game_accounts.game_nickname 한 컬럼에 넣음.
 export const createGameAccountSchema = z.object({
-  gameId: z.number().int().positive(),
+  gameId: idSchema,
   // 라이엇 규칙: 이름 3~16자, 태그 3~5자. 예전 계정 중 더 짧은 이름이 있을 수 있어 최소는 1 유지.
   gameName: z.string().trim().min(1).max(16), // 라이엇 아이디의 '#' 앞부분
   tagLine: z.string().trim().min(1).max(5), // '#' 뒷부분 (예: KR1)

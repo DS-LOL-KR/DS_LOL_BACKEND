@@ -2,9 +2,8 @@ import type { Prisma } from "@prisma/client"; // 트랜잭션 클라이언트 �
 import { prisma } from "../../config/prisma"; // custom_matches, custom_match_participants 등 테이블 접근
 import { AppError } from "../../lib/AppError"; // 400/403/404/409 등 의도된 에러를 명확하게 표현하기 위해 사용
 import { balanceTeams, type TeamBalancerParticipant } from "../../lib/teamBalancer"; // 실제 팀 배정 알고리즘
-import { CURRENT_MMR_VERSION } from "../../lib/mmr"; // internal_mmr을 계산한 공식 버전 기록용
 import { lineMmr, loadGroupRatings, type GroupRating } from "./groupRatings"; // 그룹별 MMR·라인 MMR(참가자 전원을 한 번에 조회)
-import { rebuildInternalMmr, recomputePositionStats } from "../game-accounts/game-accounts.service"; // internal_mmr을 기록 기준으로 다시 계산 + 그걸 기준점으로 쓰는 라인 MMR 갱신
+import { recomputeMmrForUsers } from "../game-accounts/game-accounts.service"; // 바뀐 내전/평가 기록으로 매너·MMR·라인 MMR 재계산
 import { sendDiscordNotification } from "../../lib/discord"; // 팀 구성/내전 종료를 그룹 디스코드 채널에 알리기 위해 사용
 import { buildMatchResultEmbed, buildTeamsEmbed, type DiscordEmbed } from "../../lib/discordEmbeds"; // 알림 임베드 디자인(봇 답장과 공용)
 import { logger } from "../../lib/logger"; // 디스코드 알림 실패를 서버를 죽이지 않고 로그로만 남기기 위해 사용
@@ -15,6 +14,8 @@ import type {
   CreateMatchInput,
   FinishMatchInput,
   GenerateTeamsInput,
+  ListMatchesQuery,
+  MyMmrHistoryQuery,
   UpdateTeamsInput,
 } from "./matches.schema";
 
@@ -121,13 +122,17 @@ export async function createMatch(groupId: number, createdBy: number, _input: Cr
 
 // API 명세서: GET /groups/:id/matches
 // 기능명세서: "내전 기록 조회" — "내전에서 이겼는지 졌는지 확인 가능"
-export async function listMatchesForGroup(groupId: number) {
+// limit/before(내전 id)를 주면 그 판보다 오래된 것부터 limit개만. 안 주면 예전처럼 전부 — 프론트가
+// 아직 전체 목록을 기대해서 기본값으로 자르지 않음(2026-12-22).
+export async function listMatchesForGroup(groupId: number, query: ListMatchesQuery = {}) {
   await findGroupOrThrow(groupId);
 
   return prisma.customMatch.findMany({
     where: { groupId },
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     include: { participants: true },
+    take: query.limit,
+    ...(query.before !== undefined && { cursor: { id: query.before }, skip: 1 }),
   });
 }
 
@@ -306,10 +311,13 @@ async function buildMatchDetail(match: Awaited<ReturnType<typeof findMatchOrThro
 // 기존 참가자 배정을 지우고 새로 계산해서 덮어씀.
 // options.notifyDiscord: 디스코드 /내전모집의 [확정]으로 호출될 때는 모집 메시지
 // 자체가 팀 결과로 바뀌어서, 같은 채널에 웹후크 알림까지 가면 중복이라 끔.
+// options.currentParticipantsOnly: 디스코드 버튼은 "지금 참가자"로 팀을 짜는 것이라, 명단을 읽은 뒤
+// 팀을 저장하기 전에 누가 나가거나 들어왔으면 409. 예전엔 [나가기]와 [확정]이 겹치면 나간 사람이
+// 팀에 들어갔음(2026-12-22).
 export async function generateTeams(
   matchId: number,
   input: GenerateTeamsInput,
-  options: { notifyDiscord?: boolean } = {},
+  options: { notifyDiscord?: boolean; currentParticipantsOnly?: boolean } = {},
 ) {
   const match = await findMatchOrThrow(matchId);
   if (match.status === "FINISHED") {
@@ -325,6 +333,13 @@ export async function generateTeams(
 
   await prisma.$transaction(async (tx) => {
     await lockEditableMatch(tx, matchId, "이미 종료된 내전은 팀을 다시 구성할 수 없습니다.");
+    if (options.currentParticipantsOnly) {
+      const current = await tx.customMatchParticipant.findMany({ where: { matchId }, select: { userId: true } });
+      const currentIds = new Set(current.map((p) => p.userId));
+      if (currentIds.size !== participantUserIds.length || participantUserIds.some((id) => !currentIds.has(id))) {
+        throw new AppError(409, "그 사이 참가자가 바뀌었어요. 다시 눌러 주세요.");
+      }
+    }
     await tx.customMatchParticipant.deleteMany({ where: { matchId } });
     await tx.customMatchParticipant.createMany({
       data: assignments.map((assignment) => ({
@@ -448,12 +463,6 @@ export async function finishMatch(
 
     const avgA = averageMmr(participants.filter((p) => p.assignedTeam === "TEAM_A"));
     const avgB = averageMmr(participants.filter((p) => p.assignedTeam === "TEAM_B"));
-    const gameAccounts = await tx.gameAccount.findMany({
-      where: { gameId: match.gameId, userId: { in: participants.map((p) => p.userId) } },
-      select: { id: true, userId: true },
-    });
-    const gameAccountByUserId = new Map(gameAccounts.map((a) => [a.userId, a]));
-
     for (const p of participants) {
       const isTeamA = p.assignedTeam === "TEAM_A";
       const ownAvg = isTeamA ? avgA : avgB;
@@ -466,18 +475,11 @@ export async function finishMatch(
         where: { id: p.id },
         data: { mmrChange },
       });
-
-      const gameAccount = gameAccountByUserId.get(p.userId);
-      if (gameAccount) {
-        await tx.userGameStat.upsert({
-          where: { gameAccountId: gameAccount.id },
-          update: { internalMmr: { increment: mmrChange } },
-          create: { gameAccountId: gameAccount.id, internalMmr: 1000 + mmrChange, mmrVersion: CURRENT_MMR_VERSION },
-        });
-        // 라인 MMR도 바뀐 internal_mmr 기준으로 — 팀 구성/라인 티어표가 라인 MMR을 씀
-        await recomputePositionStats(gameAccount.id, tx);
-      }
     }
+
+    // 변동을 전부 기록한 뒤에 계정별로 다시 계산 — internal_mmr에 변동만 더하던 예전 방식은 같은
+    // 사람의 매치 동기화·평가 재계산과 겹치면 한쪽이 사라질 수 있었음(2026-12-22)
+    await recomputeMmrForUsers(participants.map((p) => p.userId), match.gameId, tx);
   }, { timeout: MATCH_MMR_TX_TIMEOUT_MS });
 
   const detail = await buildMatchDetail(await findMatchOrThrow(matchId));
@@ -501,6 +503,8 @@ export async function duplicateMatchTeams(matchId: number) {
   // 팀이 안 짜인 모집(WAITING) 내전을 복제하면 팀 없는 참가자로 MATCHED 내전이 생겨서,
   // 결과 입력 때 전원이 같은 팀으로 계산됐음(2026-12-14).
   assertTeamsAssigned(match.participants, "팀이 구성된 내전만 같은 팀으로 다음 판을 만들 수 있습니다.");
+  // 그 사이 그룹을 나가거나 추방된 사람이 다음 판에 다시 들어가지 않게(팀 구성과 같은 기준, 2026-12-22)
+  await assertGroupMembers(match.groupId, match.participants.map((p) => p.userId));
 
   // 내전 생성과 참가자 복사를 한 번에 — 따로 하면 중간 실패 시 참가자 없는 MATCHED 내전이 남음
   const nextMatch = await prisma.customMatch.create({
@@ -522,45 +526,6 @@ export async function duplicateMatchTeams(matchId: number) {
   return getMatchById(nextMatch.id);
 }
 
-// 대상 유저가 이 게임(gameId)에서 받은 모든 평가의 평균을 user_game_stats.manner_score에 반영.
-// internal_mmr도 여기서 같이 반영함 — v1 공식(현재 값에 70% 섞기)은 평가가 한 건
-// 들어올 때마다 값이 10%씩 깎였는데(2026-09-28 발견), v2는 기록 전체 재합산
-// (rebuildInternalMmr)이라 매너 점수가 바뀐 만큼만 움직임.
-// 평가가 하나도 안 남았으면(내전 삭제로 지워진 경우) 기본값 3.5로 되돌림. 내전 기록도
-// 같이 재합산하므로 내전 삭제 후 MMR 되돌리기에도 그대로 씀(purgeMatches).
-const DEFAULT_MANNER_SCORE = 3.5;
-
-async function recomputeMannerScore(
-  targetUserId: number,
-  gameId: number,
-  db: Prisma.TransactionClient = prisma,
-): Promise<void> {
-  const evaluations = await db.userEvaluation.findMany({
-    where: { targetId: targetUserId, match: { gameId } },
-    select: { score: true },
-  });
-
-  const average =
-    evaluations.length > 0
-      ? evaluations.reduce((sum, e) => sum + e.score, 0) / evaluations.length
-      : DEFAULT_MANNER_SCORE;
-
-  const gameAccount = await db.gameAccount.findUnique({
-    where: { userId_gameId: { userId: targetUserId, gameId } },
-    include: { stats: true },
-  });
-  if (!gameAccount) return;
-
-  const internalMmr = await rebuildInternalMmr(gameAccount, gameAccount.stats?.officialTier ?? null, average, db);
-
-  await db.userGameStat.upsert({
-    where: { gameAccountId: gameAccount.id },
-    update: { mannerScore: average, internalMmr, mmrVersion: CURRENT_MMR_VERSION },
-    create: { gameAccountId: gameAccount.id, mannerScore: average, internalMmr, mmrVersion: CURRENT_MMR_VERSION },
-  });
-  await recomputePositionStats(gameAccount.id, db);
-}
-
 // 내전들을 평가·참가자 행까지 지우고, 거기 참가했거나 평가받은 유저의 manner_score/
 // internal_mmr을 남은 기록 기준으로 다시 계산함. 내전 삭제(deleteMatch)와 그룹 삭제
 // (groups.service.ts)가 같이 씀 — 반드시 호출하는 쪽의 트랜잭션(tx) 안에서 불러야
@@ -578,9 +543,7 @@ export async function purgeMatches(tx: Prisma.TransactionClient, matchIds: numbe
   await tx.customMatch.deleteMany({ where: { id: { in: matchIds } } });
 
   const affectedUserIds = new Set([...participants.map((p) => p.userId), ...evaluations.map((e) => e.targetId)]);
-  for (const userId of affectedUserIds) {
-    await recomputeMannerScore(userId, gameId, tx);
-  }
+  await recomputeMmrForUsers([...affectedUserIds], gameId, tx);
 }
 
 // API 명세서: POST /matches/:id/evaluations
@@ -603,19 +566,21 @@ export async function createEvaluation(
   }
 
   try {
-    const evaluation = await prisma.userEvaluation.create({
-      data: {
-        matchId,
-        evaluatorId,
-        targetId: input.targetId,
-        score: input.score,
-        comment: input.comment,
-      },
-    });
-
-    await recomputeMannerScore(input.targetId, match.gameId);
-
-    return evaluation;
+    // 평가 저장과 점수 반영을 한 번에 — 따로 하면 저장만 되고 반영이 안 된 채로 남을 수 있고,
+    // 다시 평가하려 해도 "이미 평가함"으로 막혔음(2026-12-22)
+    return await prisma.$transaction(async (tx) => {
+      const evaluation = await tx.userEvaluation.create({
+        data: {
+          matchId,
+          evaluatorId,
+          targetId: input.targetId,
+          score: input.score,
+          comment: input.comment,
+        },
+      });
+      await recomputeMmrForUsers([input.targetId], match.gameId, tx);
+      return evaluation;
+    }, { timeout: MATCH_MMR_TX_TIMEOUT_MS });
   } catch (err) {
     if (
       err instanceof Error &&
@@ -676,14 +641,16 @@ export async function getMmrChangesForMatch(matchId: number) {
 // groupId를 주면 그 그룹의 내전만(2026-09-13 추가) — 안 주면 유저가 속한 모든
 // 그룹의 내전이 합쳐져서 나온다. 그룹 티어 화면에서 "이 그룹에서의 MMR추이"를
 // 보여줄 땐 groupId를 반드시 넘겨야, 다른 그룹에서 뛴 내전 결과가 섞여 들어오지 않음.
-export async function getMyMmrHistory(userId: number, groupId?: number) {
+export async function getMyMmrHistory(userId: number, { groupId, limit, before }: MyMmrHistoryQuery = {}) {
   const participations = await prisma.customMatchParticipant.findMany({
     where: {
       userId,
       match: { status: "FINISHED", ...(groupId !== undefined && { groupId }) },
     },
     include: { match: true },
-    orderBy: { match: { createdAt: "desc" } },
+    orderBy: [{ match: { createdAt: "desc" } }, { matchId: "desc" }],
+    take: limit,
+    ...(before !== undefined && { cursor: { matchId_userId: { matchId: before, userId } }, skip: 1 }),
   });
 
   return participations.map((p) => ({

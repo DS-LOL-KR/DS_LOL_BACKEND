@@ -1,21 +1,13 @@
 import type { Request, Response, NextFunction } from "express"; // Express 컨트롤러 함수 시그니처에 필요한 타입
 import * as gameAccountsService from "./game-accounts.service"; // 실제 게임 계정/전적 로직은 서비스 계층에 위임
 import { AppError } from "../../lib/AppError"; // :id가 숫자가 아닐 때 400으로 명확하게 막기 위해 사용
+import { parseId } from "../../lib/ids"; // URL의 :id 검사(숫자가 아니거나 범위를 넘으면 400)
 import {
   listChampionMasteriesQuerySchema,
   listMatchHistoryQuerySchema,
   syncMatchHistorySchema,
   updatePreferredPositionSchema,
 } from "./game-accounts.schema"; // 쿼리/바디는 validate() 미들웨어가 아니라 여기서 직접 검증(쿼리라 body 전용 미들웨어를 못 씀)
-
-function parseId(raw: string, next: NextFunction): number | null {
-  const id = Number(raw);
-  if (!Number.isInteger(id)) {
-    next(new AppError(400, "Invalid game account id"));
-    return null;
-  }
-  return id;
-}
 
 // GET /games
 export async function listGames(_req: Request, res: Response, next: NextFunction): Promise<void> {

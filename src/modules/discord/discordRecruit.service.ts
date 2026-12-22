@@ -162,6 +162,19 @@ async function joinRecruit(
   }
 }
 
+// [나가기] — 참가와 같은 행 잠금 안에서 아직 모집 중인지 다시 확인. 예전엔 잠금 없이 지워서, 팀이 막
+// 확정된 순간에 누르면 확정된 팀에서 한 명이 빠졌음(2026-12-22).
+async function leaveRecruit(matchId: number, userId: number): Promise<DiscordInteractionResponse | null> {
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<{ status: string }[]>`
+      SELECT status::text AS status FROM custom_matches WHERE id = ${matchId} FOR UPDATE`;
+    if (rows.length === 0) return ephemeral("이미 취소됐거나 없는 모집이에요.");
+    if (rows[0].status !== "WAITING") return ephemeral("이미 팀이 확정돼서 나갈 수 없어요.");
+    await tx.customMatchParticipant.deleteMany({ where: { matchId, userId } });
+    return null;
+  });
+}
+
 // 인원이 다 차면 [확정] 없이 바로 팀을 짬(2026-12-14 요청) — 모집 메시지가 그대로 팀 카드로
 // 바뀜. 팀 구성이 실패하면(그 사이 그룹을 나간 참가자 등) 마감된 모집 메시지를 그대로 두고
 // null을 반환 — 모집한 사람이 [확정]을 눌러 다시 시도하면 이유가 안내됨.
@@ -174,7 +187,7 @@ async function autoConfirmRecruit(matchId: number): Promise<DiscordInteractionRe
     const detail = await generateTeams(
       matchId,
       { participantUserIds: participants.map((p) => p.userId) },
-      { notifyDiscord: false },
+      { notifyDiscord: false, currentParticipantsOnly: true },
     );
     const card = buildTeamCard(detail);
     return { type: 7, data: { embeds: [card.embed], components: card.components } };
@@ -225,7 +238,8 @@ export async function handleRecruitButton(
 
       case "leave": {
         if (!hasJoined) return ephemeral("참가하지 않았어요.");
-        await prisma.customMatchParticipant.deleteMany({ where: { matchId: match.id, userId: user.id } });
+        const failed = await leaveRecruit(match.id, user.id);
+        if (failed) return failed;
         return { type: 7, data: await renderRecruitMessage(match.id) };
       }
 
@@ -238,7 +252,7 @@ export async function handleRecruitButton(
         const detail = await generateTeams(
           match.id,
           { participantUserIds: match.participants.map((p) => p.userId) },
-          { notifyDiscord: false },
+          { notifyDiscord: false, currentParticipantsOnly: true },
         );
         // 팀 카드에 [레드 승] [블루 승] [다시 섞기] 버튼을 붙여서 결과까지 디스코드에서 입력하게 함
         const card = buildTeamCard(detail);

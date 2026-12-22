@@ -311,3 +311,11 @@ model CustomMatchParticipant {
   @@index([userId])
   @@map("custom_match_participants")
 }
+
+// 로그아웃한 로그인 토큰(해시만). 원래 만료 시각이 지난 행은 로그아웃 때마다 정리함(2026-12-22).
+model RevokedToken {
+  tokenHash String   @id @map("token_hash")
+  expiresAt DateTime @map("expires_at")
+
+  @@map("revoked_tokens")
+}

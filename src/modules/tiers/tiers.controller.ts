@@ -1,16 +1,8 @@
 import type { Request, Response, NextFunction } from "express"; // Express 컨트롤러 함수 시그니처에 필요한 타입
 import * as tiersService from "./tiers.service"; // 실제 티어 조회/재계산 로직은 서비스 계층에 위임
 import { AppError } from "../../lib/AppError"; // id가 숫자가 아니거나 쿼리 검증 실패 시 400을 명확하게 표현하기 위해 사용
+import { parseId } from "../../lib/ids"; // URL의 :id 검사(숫자가 아니거나 범위를 넘으면 400)
 import { listTiersQuerySchema } from "./tiers.schema"; // position 쿼리 검증용 스키마
-
-function parseId(raw: string, next: NextFunction): number | null {
-  const id = Number(raw);
-  if (!Number.isInteger(id)) {
-    next(new AppError(400, "Invalid group id"));
-    return null;
-  }
-  return id;
-}
 
 // GET /groups/:id/tiers (?position=)
 export async function listTiers(req: Request, res: Response, next: NextFunction): Promise<void> {

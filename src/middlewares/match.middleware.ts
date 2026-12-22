@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express"; // Express 미들웨어 함수 시그니처에 필요한 타입
 import { AppError } from "../lib/AppError"; // 권한 없음(401/403)/찾을 수 없음(404) 에러를 던지기 위해 사용
+import { parseId } from "../lib/ids"; // URL의 :id 검사
 import { prisma } from "../config/prisma"; // custom_matches, group_members 테이블 접근
 
 /**
@@ -18,11 +19,8 @@ export async function requireMatchGroupMember(
     return;
   }
 
-  const matchId = Number(req.params.id);
-  if (!Number.isInteger(matchId)) {
-    next(new AppError(400, "Invalid match id"));
-    return;
-  }
+  const matchId = parseId(req.params.id, next, "Invalid match id");
+  if (matchId === null) return;
 
   try {
     const match = await prisma.customMatch.findUnique({ where: { id: matchId } });
@@ -60,11 +58,8 @@ export async function requireMatchManager(req: Request, _res: Response, next: Ne
     return;
   }
 
-  const matchId = Number(req.params.id);
-  if (!Number.isInteger(matchId)) {
-    next(new AppError(400, "Invalid match id"));
-    return;
-  }
+  const matchId = parseId(req.params.id, next, "Invalid match id");
+  if (matchId === null) return;
 
   try {
     const match = await prisma.customMatch.findUnique({

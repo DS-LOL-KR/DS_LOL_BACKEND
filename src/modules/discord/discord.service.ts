@@ -172,6 +172,12 @@ async function getCustomMatchRecord(userId: number, groupId: number) {
 
 const RECENT_MATCH_COUNT = 5;
 
+// "12/22" — 한국 날짜. 예전엔 UTC 날짜라 자정~오전 9시에 한 내전이 전날로 보였음(2026-12-22).
+export function formatKstDate(date: Date): string {
+  const kst = new Date(date.getTime() + 9 * 60 * 60 * 1000);
+  return kst.toISOString().slice(5, 10).replace("-", "/");
+}
+
 // 기능명세서: "내전 기록 조회" 개인별 요약 디스코드 버전 — /전적 [닉네임]
 export async function buildPlayerStatsReply(guildId: string, nicknameQuery: string): Promise<DiscordMessageData> {
   const group = await findGroupByGuildId(guildId);
@@ -192,7 +198,7 @@ export async function buildPlayerStatsReply(guildId: string, nicknameQuery: stri
   const winRate = record.length > 0 ? Math.round((wins / record.length) * 1000) / 10 : null;
 
   const recent = record.slice(0, RECENT_MATCH_COUNT).map((r) => {
-    const date = r.playedAt.toISOString().slice(5, 10).replace("-", "/");
+    const date = formatKstDate(r.playedAt);
     const delta = r.mmrChange > 0 ? `+${r.mmrChange}` : `${r.mmrChange}`;
     return `\`${date}\` ${r.win ? "🟢 **승**" : "🔴 **패**"} \`${delta}\``;
   });
