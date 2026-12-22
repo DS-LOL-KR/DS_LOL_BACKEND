@@ -14,8 +14,10 @@ import {
 import { getChampionNameMap } from "./championData"; // championId -> 한글 챔피언 이름
 import { logger } from "../../lib/logger"; // 서버 시작 시 MMR 재계산(backfillOutdatedMmr) 결과 기록
 import {
+  CHAMPION_POOL_RECENT_GAMES,
   calculateInternalMmr,
   calculatePositionMmr,
+  championPoolAdjustment,
   summarizePositionGames,
   type PositionGameRecord,
   performanceScoreToMmrDelta,
@@ -165,14 +167,17 @@ export async function rebuildInternalMmr(
   mannerScore: number,
   db: Prisma.TransactionClient = prisma,
 ): Promise<number> {
-  const [customMatchSum, scoredMatches] = await Promise.all([
+  const [customMatchSum, riotMatches] = await Promise.all([
     db.customMatchParticipant.aggregate({
       where: { userId: gameAccount.userId, match: { gameId: gameAccount.gameId, status: "FINISHED" } },
       _sum: { mmrChange: true },
     }),
     db.matchHistoryParticipant.findMany({
-      where: { gameAccountId: gameAccount.id, performanceScore: { not: null } },
-      select: { performanceScore: true },
+      // 라인이 없는 판(칼바람 등)은 챔프를 직접 고르지 않으니 제외. 그런 판은 라인전 상대가
+      // 없어서 performanceScore도 항상 null — 퍼포먼스 합에는 영향 없음.
+      where: { gameAccountId: gameAccount.id, position: { not: null } },
+      select: { performanceScore: true, championId: true },
+      orderBy: { match: { playedAt: "desc" } },
     }),
   ]);
 
@@ -180,9 +185,12 @@ export async function rebuildInternalMmr(
     officialTier,
     mannerScore,
     customMatchMmrChangeSum: customMatchSum._sum.mmrChange ?? 0,
-    performanceMmrDeltaSum: scoredMatches.reduce(
+    performanceMmrDeltaSum: riotMatches.reduce(
       (sum, m) => sum + performanceScoreToMmrDelta(m.performanceScore ?? 0),
       0,
+    ),
+    championPoolAdjustment: championPoolAdjustment(
+      riotMatches.slice(0, CHAMPION_POOL_RECENT_GAMES).map((m) => m.championId),
     ),
   });
 }
@@ -435,7 +443,7 @@ export async function syncMatchHistory(requesterId: number, gameAccountId: numbe
 // 소유권 체크 없이 실제 동기화만 하는 코어 — API 경로(syncMatchHistory, 위)와
 // 내전 결과 자동 판정 배치 잡(matches 모듈) 양쪽에서 공유해서 씀.
 export async function performMatchHistorySync(
-  account: { id: number; gameId: number; puuid: string },
+  account: { id: number; userId: number; gameId: number; puuid: string },
   count: number,
 ) {
   const gameAccountId = account.id;
@@ -516,25 +524,20 @@ export async function performMatchHistorySync(
       },
     });
 
-    // 실제 매치 하나하나를 개별적으로 internal_mmr에도 반영 (2026-08-29 추가) —
-    // 그동안 performanceScore가 position_mmr(라인별)에만 반영되고 있어서, "전적"
-    // 페이지에서는 점수가 오르는 게 보이는데 그룹 티어표(internal_mmr 기준 1~5등급)는
-    // 안 움직이는 불일치가 있었음. 이 매치는 위 newMatchIds 필터로 "한 번도 동기화된
-    // 적 없는 매치"임이 보장돼서, 재동기화해도 같은 매치가 또 반영되진 않음 —
-    // "지금 갱신" 연타 버그와 같은 재귀적 드리프트 없이 매치당 딱 한 번만 적용됨.
-    if (performanceScore !== null) {
-      const mmrDelta = performanceScoreToMmrDelta(performanceScore);
-      if (mmrDelta !== 0) {
-        await prisma.userGameStat.upsert({
-          where: { gameAccountId },
-          update: { internalMmr: { increment: mmrDelta } },
-          create: { gameAccountId, internalMmr: 1000 + mmrDelta },
-        });
-      }
-    }
-
     syncedCount += 1;
   }
+
+  // 새 매치의 퍼포먼스와 챔프 폭을 internal_mmr에 반영. 예전엔 매치마다 증분을 더했는데,
+  // 챔프 폭은 판 하나로 증분을 낼 수 없고 동기화가 동시에 두 번 돌면 증분이 두 번 들어가는
+  // 문제도 있어서 기록 전체로 다시 계산함(2026-12-22). 새 매치가 없어도 돌림 — 지난 동기화가
+  // 저장 도중 끊겼으면 저장된 판이 아직 MMR에 안 들어가 있을 수 있음.
+  const existing = await prisma.userGameStat.findUnique({ where: { gameAccountId } });
+  const internalMmr = await rebuildInternalMmr(account, existing?.officialTier ?? null, existing?.mannerScore ?? 3.5);
+  await prisma.userGameStat.upsert({
+    where: { gameAccountId },
+    update: { internalMmr, mmrVersion: CURRENT_MMR_VERSION },
+    create: { gameAccountId, internalMmr, mmrVersion: CURRENT_MMR_VERSION },
+  });
 
   const positionStats = await recomputePositionStats(gameAccountId);
   if (firstFailure) throw firstFailure.reason;
