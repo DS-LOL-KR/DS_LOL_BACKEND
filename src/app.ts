@@ -7,6 +7,7 @@ import cookieParser from "cookie-parser"; // 쿠키에 담긴 JWT 등을 req.coo
 import { env } from "./config/env"; // CORS_ORIGIN 등 환경변수 값 사용
 import { errorMiddleware } from "./middlewares/error.middleware"; // 모든 라우터 뒤에 붙여서 에러 응답 형식을 통일
 import { AppError } from "./lib/AppError"; // 어느 라우트에도 안 걸린 요청을 JSON 404로 돌려주기 위해 사용
+import { rejectForeignOrigin } from "./middlewares/origin.middleware"; // 다른 사이트가 로그인 쿠키로 보내는 요청 차단(CSRF)
 import { createRateLimiters } from "./middlewares/rateLimit.middleware"; // 요청 횟수 제한(초대코드 대입·업로드 폭주 등)
 
 // 명세서(API 명세서 데이터베이스) 기준 모듈 구성.
@@ -34,6 +35,7 @@ export function createApp(): Application {
   app.use("/api/auth", limit.auth);
   app.post("/api/groups/join", limit.groupJoin);
   app.post("/api/users/me/profile-image", limit.upload);
+  app.use("/api", rejectForeignOrigin);
   // verify로 파싱 전 원본 바이트를 req.rawBody에 저장 — 디스코드 인터랙션 서명
   // 검증(discord.controller.ts)이 JSON.parse된 값이 아니라 정확히 그 바이트를
   // 요구해서 필요함. 다른 라우트엔 영향 없음(그냥 buf를 한 번 더 들고 있는 것뿐).

@@ -29,10 +29,20 @@ import {
 // 성공함). req.rawBody는 app.ts의 express.json({ verify }) 콜백에서 채워짐 —
 // JSON.stringify로 재조합하면 원본 바이트와 한 글자라도 달라져 서명이 깨질 수 있어서
 // 반드시 파싱 전 원본 버퍼를 그대로 써야 함.
+// 서명은 맞아도 오래된 요청이면 거부(2026-12-22) — 서명된 요청이 한 번 새어 나가면 그대로 다시 보내서
+// [레드 승] 같은 버튼을 몇 번이고 재현할 수 있었음. 맥북 시계가 조금 틀어져도 봇이 멈추지 않게 5분 여유.
+const MAX_TIMESTAMP_SKEW_SECONDS = 5 * 60;
+
+export function isFreshTimestamp(timestamp: string, nowMs = Date.now()): boolean {
+  if (!/^\d+$/.test(timestamp)) return false;
+  return Math.abs(nowMs / 1000 - Number(timestamp)) <= MAX_TIMESTAMP_SKEW_SECONDS;
+}
+
 function verifySignature(req: Request): boolean {
   const signature = req.header("X-Signature-Ed25519");
   const timestamp = req.header("X-Signature-Timestamp");
   if (!signature || !timestamp || !req.rawBody || !env.DISCORD_PUBLIC_KEY) return false;
+  if (!isFreshTimestamp(timestamp)) return false;
 
   try {
     return nacl.sign.detached.verify(

@@ -22,6 +22,7 @@ import {
   type PositionGameRecord,
   performanceScoreToMmrDelta,
   CURRENT_MMR_VERSION,
+  MIN_COUNTED_GAME_SECONDS,
 } from "../../lib/mmr"; // internal_mmr 재합산 공식 + 공식 버전 (matches.service.ts와 공유)
 import type {
   CreateGameAccountInput,
@@ -33,6 +34,9 @@ import type {
 // 챔피언 숙련도는 화면에 몇 개 보여주는 용도라 전체(많으면 170개)를 다 저장할
 // 필요가 없음 — 계정당 상위 N개만 유지.
 const TOP_CHAMPION_MASTERY_COUNT = 3;
+
+// 승패·MMR·챔피언 통계에 넣을 라이엇 매치 — 다시하기로 끝난 판은 뺌(기록 목록에는 그대로 보임)
+const COUNTED_MATCH = { durationSeconds: { gte: MIN_COUNTED_GAME_SECONDS } } as const;
 
 // 기능명세서: "게임 종목 선택" — 어떤 게임으로 내전할지 선택할 때 쓰는 목록
 // API 명세서: GET /games
@@ -157,15 +161,13 @@ export async function deleteGameAccount(userId: number, gameAccountId: number): 
 // 눌러야만 반영돼서, 계정을 갓 연동한 사람은 실제 티어와 무관하게 계속 1000으로 보였음).
 // internal_mmr을 저장된 기록(종료된 내전의 mmr_change + 동기화된 매치의
 // performanceScore)과 공식 티어/매너 점수만으로 처음부터 다시 계산함(lib/mmr.ts v2).
-// 이전 internal_mmr을 입력으로 쓰지 않아서 몇 번을 호출해도 같은 값이 나옴 —
-// performRefresh(티어 반영)와 matches.service.ts(매너 평가 반영) 양쪽에서 씀.
-// db: 내전 결과 입력/삭제처럼 트랜잭션 안에서 부를 때는 그 트랜잭션 클라이언트를 넘김
-// — 같은 트랜잭션에서 방금 지운/바꾼 행을 기준으로 다시 계산해야 해서.
-export async function rebuildInternalMmr(
+// 이전 internal_mmr을 입력으로 쓰지 않아서 몇 번을 호출해도 같은 값이 나옴.
+// 저장까지 하는 recomputeAccountMmr를 통해서만 부름.
+async function rebuildInternalMmr(
   gameAccount: { id: number; userId: number; gameId: number },
   officialTier: string | null,
   mannerScore: number,
-  db: Prisma.TransactionClient = prisma,
+  db: Prisma.TransactionClient,
 ): Promise<number> {
   const [customMatchSum, riotMatches] = await Promise.all([
     db.customMatchParticipant.aggregate({
@@ -175,7 +177,7 @@ export async function rebuildInternalMmr(
     db.matchHistoryParticipant.findMany({
       // 라인이 없는 판(칼바람 등)은 챔프를 직접 고르지 않으니 제외. 그런 판은 라인전 상대가
       // 없어서 performanceScore도 항상 null — 퍼포먼스 합에는 영향 없음.
-      where: { gameAccountId: gameAccount.id, position: { not: null } },
+      where: { gameAccountId: gameAccount.id, position: { not: null }, match: COUNTED_MATCH },
       select: { performanceScore: true, championId: true },
       orderBy: { match: { playedAt: "desc" } },
     }),
@@ -195,50 +197,92 @@ export async function rebuildInternalMmr(
   });
 }
 
-async function performRefresh(gameAccount: { id: number; userId: number; gameId: number; puuid: string }) {
+// 계정의 매너 점수·internal_mmr·라인 MMR을 저장된 기록으로 다시 계산해서 저장함. MMR이 바뀌는 모든
+// 곳(지금 갱신, 매치 동기화, 내전 결과/삭제, 매너 평가, 공식 변경)이 이 함수 하나를 씀(2026-12-22).
+// 먼저 계정 행을 잠그기 때문에 같은 계정의 재계산은 한 번에 하나씩만 돎 — 예전엔 두 요청이 동시에
+// 기록을 읽고 각자 계산한 값을 저장해서, 나중에 저장한 쪽이 다른 쪽 결과(평가, 내전 승패)를 덮어썼음.
+// 반드시 기록을 바꾼 것과 같은 트랜잭션에서, 기록을 바꾼 "뒤에" 부를 것. 여러 계정을 한 트랜잭션에서
+// 다시 계산할 땐 recomputeMmrForUsers처럼 id 순서로 불러야 서로 기다리다 멈추는 일(교착)이 없음.
+export async function recomputeAccountMmr(
+  gameAccountId: number,
+  tx: Prisma.TransactionClient,
+  // 라이엇에서 방금 받은 값(티어/레벨 등) — 같이 저장함
+  riotValues: Pick<
+    Prisma.UserGameStatUncheckedCreateInput,
+    "officialTier" | "summonerLevel" | "profileIconId" | "refreshedAt"
+  > = {},
+) {
+  // NO KEY UPDATE — 이 계정을 참조하는 행 추가(매치 저장 등)까지 막지는 않음
+  await tx.$queryRaw`SELECT id FROM game_accounts WHERE id = ${gameAccountId} FOR NO KEY UPDATE`;
+  const account = await tx.gameAccount.findUnique({ where: { id: gameAccountId }, include: { stats: true } });
+  if (!account) return null; // 그 사이 연동 해제됨
+
+  // 저장된 값이 아니라 받은 평가로 매번 계산 — 예전엔 계정 연동을 해제했다 다시 하면 평가가 남아 있어도
+  // 매너 점수가 기본값(3.5)으로 돌아갔음.
+  const received = await tx.userEvaluation.aggregate({
+    where: { targetId: account.userId, match: { gameId: account.gameId } },
+    _avg: { score: true },
+  });
+  const mannerScore = received._avg.score ?? DEFAULT_MANNER_SCORE;
+  const officialTier =
+    riotValues.officialTier !== undefined ? riotValues.officialTier : (account.stats?.officialTier ?? null);
+
+  const values = {
+    ...riotValues,
+    mannerScore,
+    internalMmr: await rebuildInternalMmr(account, officialTier, mannerScore, tx),
+    mmrVersion: CURRENT_MMR_VERSION,
+  };
+  const stats = await tx.userGameStat.upsert({
+    where: { gameAccountId },
+    update: values,
+    create: { gameAccountId, ...values },
+  });
+  const positionStats = await recomputePositionStats(account, stats.internalMmr, tx);
+  return { stats, positionStats };
+}
+
+const DEFAULT_MANNER_SCORE = 3.5;
+
+// 내전 참가자처럼 여러 유저의 MMR을 한 트랜잭션에서 다시 계산. 이 게임 계정이 없는 유저는 건너뜀.
+export async function recomputeMmrForUsers(
+  userIds: number[],
+  gameId: number,
+  tx: Prisma.TransactionClient,
+): Promise<void> {
+  const accounts = await tx.gameAccount.findMany({
+    where: { gameId, userId: { in: userIds } },
+    select: { id: true },
+    orderBy: { id: "asc" }, // 잠그는 순서를 항상 같게 — 교착 방지
+  });
+  for (const { id } of accounts) await recomputeAccountMmr(id, tx);
+}
+
+const MMR_TX_TIMEOUT_MS = 20_000;
+
+async function performRefresh(gameAccount: { id: number; puuid: string }) {
   const gameAccountId = gameAccount.id;
 
-  const [entries, summoner, masteries, existingStats] = await Promise.all([
+  const [entries, summoner, masteries] = await Promise.all([
     fetchLeagueEntriesByPuuid(gameAccount.puuid),
     fetchSummonerByPuuid(gameAccount.puuid),
     fetchChampionMasteriesByPuuid(gameAccount.puuid),
-    prisma.userGameStat.findUnique({ where: { gameAccountId } }),
   ]);
 
   const soloQueue = entries.find((entry) => entry.queueType === "RANKED_SOLO_5x5");
   const officialTier = soloQueue ? `${soloQueue.tier} ${soloQueue.rank}` : null;
-  // v1 공식은 현재 값에 다시 섞는 구조라 "지금 갱신" 연타·공식 변경 감지를 위해
-  // 티어 변경/mmr_version 게이트가 필요했는데(2026-08-28, 09-07), v2는 기록 재합산이라
-  // 매번 다시 계산해도 값이 안 움직임. 그래서 게이트 없이 항상 재계산하고, 그 덕에
-  // v1에서 깎여 있던 계정도 다음 갱신(개인 "지금 갱신" 또는 그룹 전체 갱신) 때 바로잡힘.
-  const internalMmr = await rebuildInternalMmr(gameAccount, officialTier, existingStats?.mannerScore ?? 3.5);
-
-  const refreshedAt = new Date();
-  const stats = await prisma.userGameStat.upsert({
-    where: { gameAccountId },
-    update: {
-      officialTier,
-      internalMmr,
-      mmrVersion: CURRENT_MMR_VERSION,
-      summonerLevel: summoner.summonerLevel,
-      profileIconId: summoner.profileIconId,
-      refreshedAt,
-    },
-    create: {
-      gameAccountId,
-      officialTier,
-      internalMmr,
-      mmrVersion: CURRENT_MMR_VERSION,
-      summonerLevel: summoner.summonerLevel,
-      profileIconId: summoner.profileIconId,
-      refreshedAt,
-    },
-  });
-
-  // position_mmr은 internal_mmr을 기준점으로 계산되는데 지금까진 매치 동기화 때만
-  // 다시 계산돼서, 티어가 바뀌거나 MMR 공식이 바뀌어도(v2) 팀 구성이 주로 쓰는
-  // 라인 MMR에는 반영이 안 됐음. DB만 읽는 계산이라 여기서 같이 돌림.
-  await recomputePositionStats(gameAccountId);
+  // 티어 말고도 기록이 바뀌었을 수 있어서 매번 MMR까지 다시 계산 — 기록 재합산이라 몇 번 해도 같은 값
+  const result = await prisma.$transaction(
+    (tx) =>
+      recomputeAccountMmr(gameAccountId, tx, {
+        officialTier,
+        summonerLevel: summoner.summonerLevel,
+        profileIconId: summoner.profileIconId,
+        refreshedAt: new Date(),
+      }),
+    { timeout: MMR_TX_TIMEOUT_MS },
+  );
+  if (!result) throw new AppError(404, "연결된 게임 계정을 찾을 수 없습니다.");
 
   // 상위 N개만 유지 — 예전엔 top 3였다가 이번엔 밀려난 챔피언이 테이블에 계속
   // 남아있으면 안 되므로, 매번 이 계정의 기존 기록을 전부 지우고 최신 top N으로
@@ -262,7 +306,7 @@ async function performRefresh(gameAccount: { id: number; userId: number; gameId:
     ),
   ]);
 
-  return stats;
+  return result.stats;
 }
 
 // 기능명세서: "전적 자동 갱신" — "사용자가 직접 갱신할 수 있게 버튼 하나 만들 계획"
@@ -273,7 +317,7 @@ export async function refreshGameAccountStats(requesterId: number, gameAccountId
   const account = await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
   assertLolAccount(account);
   if (claimManualRiotCall("refresh", gameAccountId)) {
-    return performRefresh(account);
+    return releaseClaimOnFailure("refresh", gameAccountId, () => performRefresh(account));
   }
   // 쿨다운 중이면 라이엇을 안 부르고 마지막으로 받아둔 값을 그대로 돌려줌
   return prisma.userGameStat.findUnique({ where: { gameAccountId } });
@@ -293,6 +337,21 @@ export function claimManualRiotCall(kind: "refresh" | "sync", gameAccountId: num
   if (last !== undefined && now - last < MANUAL_RIOT_CALL_COOLDOWN_MS) return false;
   lastManualRiotCallAt.set(key, now);
   return true;
+}
+
+// 실패한 호출은 쿨다운에서 빼서 바로 다시 누를 수 있게 함 — 예전엔 라이엇이 잠깐 안 돼서 실패해도 1분
+// 동안 다시 눌러 봐야 예전 값만 나왔음(2026-12-22). 한도 초과(429)는 다시 불러도 또 막히니 그대로 둠.
+export async function releaseClaimOnFailure<T>(
+  kind: "refresh" | "sync",
+  gameAccountId: number,
+  call: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (!(err instanceof AppError && err.statusCode === 429)) lastManualRiotCallAt.delete(`${kind}:${gameAccountId}`);
+    throw err;
+  }
 }
 
 // API 명세서: PATCH /game-accounts/:id/preferred-position
@@ -340,16 +399,27 @@ const GROUP_SYNC_MATCH_COUNT = 5;
 // 누른 멤버는 전적·라인 MMR·performanceScore 반영분이 그룹 전체 갱신으로는 전혀 안
 // 움직였음(2026-11-02, 대부분 10-11 이후 매치가 없던 상태로 발견). 동기화를 먼저 하고
 // performRefresh가 새 매치까지 포함해 internal_mmr/라인 MMR을 재합산하게 함.
-export async function refreshGroupGameAccounts(
-  groupId: number,
-  gameId: number,
-): Promise<{
+export interface GroupRefreshResult {
   total: number;
   succeeded: number;
   skipped: number;
   failed: number;
   errors: Array<{ gameAccountId: number; message: string }>;
-}> {
+}
+
+// 갱신이 끝나기 전에 다른 사람이 또 누르면 새로 돌리지 않고 진행 중인 결과를 같이 받음 — 5분 건너뛰기는
+// 끝난 계정에만 걸려서, 예전엔 둘이 같이 누르면 같은 계정을 두 번씩 불러 라이엇 한도를 두 배로 썼음(2026-12-22).
+const runningGroupRefreshes = new Map<number, Promise<GroupRefreshResult>>();
+
+export function refreshGroupGameAccounts(groupId: number, gameId: number): Promise<GroupRefreshResult> {
+  const running = runningGroupRefreshes.get(groupId);
+  if (running) return running;
+  const started = runGroupRefresh(groupId, gameId).finally(() => runningGroupRefreshes.delete(groupId));
+  runningGroupRefreshes.set(groupId, started);
+  return started;
+}
+
+async function runGroupRefresh(groupId: number, gameId: number): Promise<GroupRefreshResult> {
   const accounts = await prisma.gameAccount.findMany({
     where: { gameId, game: { code: "LOL" }, user: { groupMemberships: { some: { groupId } } } },
     include: { stats: { select: { refreshedAt: true } } },
@@ -429,7 +499,7 @@ export async function syncMatchHistory(requesterId: number, gameAccountId: numbe
   const account = await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
   assertLolAccount(account);
   if (claimManualRiotCall("sync", gameAccountId)) {
-    return performMatchHistorySync(account, input.count);
+    return releaseClaimOnFailure("sync", gameAccountId, () => performMatchHistorySync(account, input.count));
   }
   // 쿨다운 중 — 응답 모양은 그대로 두고 새로 받은 매치 0개 + 현재 라인 기록을 돌려줌
   return {
@@ -443,7 +513,7 @@ export async function syncMatchHistory(requesterId: number, gameAccountId: numbe
 // 소유권 체크 없이 실제 동기화만 하는 코어 — API 경로(syncMatchHistory, 위)와
 // 내전 결과 자동 판정 배치 잡(matches 모듈) 양쪽에서 공유해서 씀.
 export async function performMatchHistorySync(
-  account: { id: number; userId: number; gameId: number; puuid: string },
+  account: { id: number; gameId: number; puuid: string },
   count: number,
 ) {
   const gameAccountId = account.id;
@@ -492,22 +562,26 @@ export async function performMatchHistorySync(
       ? calculatePerformanceScore(participant, opponent, match.info.gameDuration)
       : null;
 
-    const matchRow = await prisma.matchHistory.upsert({
-      where: { riotMatchId: match.metadata.matchId },
-      update: {},
-      create: {
+    // 이미 있으면 그대로 두고 넘어감(ON CONFLICT DO NOTHING). 같은 판을 뛴 두 명을 동시에 동기화하면
+    // upsert는 둘 다 "없음"을 보고 만들다가 한쪽이 unique 에러로 중간에 멈췄음(2026-12-22).
+    await prisma.matchHistory.createMany({
+      data: {
         riotMatchId: match.metadata.matchId,
         gameId: account.gameId,
         queueType: resolveQueueType(match.info.queueId),
         playedAt: new Date(match.info.gameStartTimestamp),
         durationSeconds: match.info.gameDuration,
       },
+      skipDuplicates: true,
+    });
+    const matchRow = await prisma.matchHistory.findUniqueOrThrow({
+      where: { riotMatchId: match.metadata.matchId },
+      select: { id: true },
     });
 
-    await prisma.matchHistoryParticipant.upsert({
-      where: { matchId_gameAccountId: { matchId: matchRow.id, gameAccountId } },
-      update: {},
-      create: {
+    const created = await prisma.matchHistoryParticipant.createMany({
+      skipDuplicates: true,
+      data: {
         matchId: matchRow.id,
         gameAccountId,
         championId: participant.championId,
@@ -524,28 +598,22 @@ export async function performMatchHistorySync(
       },
     });
 
-    syncedCount += 1;
+    syncedCount += created.count;
   }
 
   // 새 매치의 퍼포먼스와 챔프 폭을 internal_mmr에 반영. 예전엔 매치마다 증분을 더했는데,
   // 챔프 폭은 판 하나로 증분을 낼 수 없고 동기화가 동시에 두 번 돌면 증분이 두 번 들어가는
   // 문제도 있어서 기록 전체로 다시 계산함(2026-12-22). 새 매치가 없어도 돌림 — 지난 동기화가
   // 저장 도중 끊겼으면 저장된 판이 아직 MMR에 안 들어가 있을 수 있음.
-  const existing = await prisma.userGameStat.findUnique({ where: { gameAccountId } });
-  const internalMmr = await rebuildInternalMmr(account, existing?.officialTier ?? null, existing?.mannerScore ?? 3.5);
-  await prisma.userGameStat.upsert({
-    where: { gameAccountId },
-    update: { internalMmr, mmrVersion: CURRENT_MMR_VERSION },
-    create: { gameAccountId, internalMmr, mmrVersion: CURRENT_MMR_VERSION },
+  const result = await prisma.$transaction((tx) => recomputeAccountMmr(gameAccountId, tx), {
+    timeout: MMR_TX_TIMEOUT_MS,
   });
-
-  const positionStats = await recomputePositionStats(gameAccountId);
   if (firstFailure) throw firstFailure.reason;
 
   return {
     syncedCount,
     skippedCount: matchIds.length - newMatchIds.length,
-    positionStats,
+    positionStats: result?.positionStats ?? [],
   };
 }
 
@@ -568,19 +636,20 @@ const INTERNAL_POSITIONS = new Set(Object.values(RIOT_TO_INTERNAL_POSITION));
 // 다시 계산. 랭크 게임(RANKED_SOLO_5x5)이 하나라도 있으면 그 라인은 랭크 게임만
 // 집계하고, 랭크 게임이 하나도 없으면 그제서야 일반 게임까지 포함 — "최대한 랭크
 // 기준으로, 없으면 일반전으로" 요청 반영 (2026-08-28).
-// 라인 MMR은 internal_mmr을 기준점으로 쓰므로, internal_mmr이 바뀌는 곳(지금 갱신,
-// 매치 동기화, 내전 결과 입력/삭제, 매너 평가)마다 다시 불러야 함 — 예전엔 동기화 때만
-// 돌아서 내전/평가로 바뀐 전체 MMR이 라인 MMR에 안 따라왔음(2026-11-18 발견).
-// db: 트랜잭션 안에서 부를 때 그 트랜잭션 클라이언트를 넘김.
-export async function recomputePositionStats(gameAccountId: number, db: Prisma.TransactionClient = prisma) {
-  const gameAccount = await db.gameAccount.findUnique({ where: { id: gameAccountId }, include: { stats: true } });
-  if (!gameAccount) return [];
+// 라인 MMR은 internal_mmr(baselineMmr)을 기준점으로 쓰므로 internal_mmr이 바뀔 때마다 같이 다시 계산해야
+// 함 — recomputeAccountMmr가 항상 이어서 부름.
+async function recomputePositionStats(
+  gameAccount: { id: number; userId: number; gameId: number },
+  baselineMmr: number,
+  db: Prisma.TransactionClient,
+) {
+  const gameAccountId = gameAccount.id;
 
   // 내전 판은 user 단위로 저장돼 있어서 이 계정의 user/game으로 찾음.
   // assigned_position이 없는 판(라인 미지정)은 어느 라인에도 못 넣으니 제외.
   const [participants, customGames] = await Promise.all([
     db.matchHistoryParticipant.findMany({
-      where: { gameAccountId, position: { not: null } },
+      where: { gameAccountId, position: { not: null }, match: COUNTED_MATCH },
       include: { match: { select: { queueType: true } } },
     }),
     db.customMatchParticipant.findMany({
@@ -593,8 +662,6 @@ export async function recomputePositionStats(gameAccountId: number, db: Prisma.T
       select: { assignedPosition: true, assignedTeam: true, match: { select: { winningTeam: true } } },
     }),
   ]);
-
-  const baselineMmr = gameAccount.stats?.internalMmr ?? 1000;
 
   type ParticipantWithMatch = (typeof participants)[number];
   const riotByPosition = new Map<string, ParticipantWithMatch[]>();
@@ -620,7 +687,7 @@ export async function recomputePositionStats(gameAccountId: number, db: Prisma.T
   }
 
   const positions = new Set([...riotByPosition.keys(), ...customByPosition.keys()]);
-  const results = [];
+  const rows: Prisma.UserPositionStatCreateManyInput[] = [];
   for (const position of positions) {
     const allRiotGames = riotByPosition.get(position) ?? [];
     const rankedGames = allRiotGames.filter((p) => p.match.queueType === "RANKED_SOLO_5x5");
@@ -637,23 +704,14 @@ export async function recomputePositionStats(gameAccountId: number, db: Prisma.T
     const riotGamesPlayed = riotRecords.length;
     const riotWins = riotRecords.filter((r) => r.win).length;
     const riotPerformanceAvg = avgPerformanceScore;
-    const values = { gamesPlayed, winRate, positionMmr, riotGamesPlayed, riotWins, riotPerformanceAvg };
-
-    const stat = await db.userPositionStat.upsert({
-      where: { gameAccountId_position: { gameAccountId, position } },
-      update: values,
-      create: { gameAccountId, position, ...values },
-    });
-    results.push(stat);
+    rows.push({ gameAccountId, position, gamesPlayed, winRate, positionMmr, riotGamesPlayed, riotWins, riotPerformanceAvg });
   }
 
-  // 기록이 하나도 안 남은 라인(내전 삭제로 유일한 판이 사라진 경우 등)은 행을 지움 —
-  // 안 지우면 예전 판수/MMR이 티어표와 팀 구성에 계속 남음.
-  await db.userPositionStat.deleteMany({
-    where: { gameAccountId, position: { notIn: [...positions] } },
-  });
-
-  return results;
+  // 통째로 바꿈 — 라인마다 upsert하면 결과 입력 한 번(10명)에 왕복이 60번쯤 됐음(2026-12-22). 기록이
+  // 하나도 안 남은 라인(내전 삭제로 유일한 판이 사라진 경우 등)도 이렇게 하면 같이 없어짐.
+  // 계정 행을 잠근 트랜잭션 안이라 중간 상태가 보이거나 두 번 들어가지 않음.
+  await db.userPositionStat.deleteMany({ where: { gameAccountId } });
+  return db.userPositionStat.createManyAndReturn({ data: rows });
 }
 
 // API 명세서: GET /game-accounts/:id/match-history
@@ -713,7 +771,7 @@ export async function getChampionStats(requesterId: number, gameAccountId: numbe
   await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
 
   const participants = await prisma.matchHistoryParticipant.findMany({
-    where: { gameAccountId },
+    where: { gameAccountId, match: COUNTED_MATCH },
     select: { championId: true, win: true },
   });
 
@@ -758,21 +816,14 @@ export async function getGameAccountStats(requesterId: number, gameAccountId: nu
 export async function backfillOutdatedMmr(): Promise<{ updated: number; failed: number }> {
   const outdated = await prisma.userGameStat.findMany({
     where: { mmrVersion: { lt: CURRENT_MMR_VERSION } },
-    include: { gameAccount: { select: { id: true, userId: true, gameId: true } } },
+    select: { gameAccountId: true },
   });
 
   let updated = 0;
   let failed = 0;
   for (const stat of outdated) {
     try {
-      await prisma.$transaction(async (tx) => {
-        const internalMmr = await rebuildInternalMmr(stat.gameAccount, stat.officialTier, stat.mannerScore, tx);
-        await tx.userGameStat.update({
-          where: { id: stat.id },
-          data: { internalMmr, mmrVersion: CURRENT_MMR_VERSION },
-        });
-        await recomputePositionStats(stat.gameAccountId, tx);
-      }, { timeout: 20_000 });
+      await prisma.$transaction((tx) => recomputeAccountMmr(stat.gameAccountId, tx), { timeout: MMR_TX_TIMEOUT_MS });
       updated += 1;
     } catch (err) {
       failed += 1;

@@ -11,6 +11,12 @@ vi.mock("../src/modules/users/users.service", async (orig) => ({
   })),
 }));
 
+// 로그아웃한 토큰인지 확인하는 조회도 DB라서 가짜로
+vi.mock("../src/modules/auth/revokedToken.service", async (orig) => ({
+  ...(await orig<typeof import("../src/modules/auth/revokedToken.service")>()),
+  isTokenRevoked: vi.fn(async () => false),
+}));
+
 const { app } = await import("../src/app");
 const { env } = await import("../src/config/env");
 

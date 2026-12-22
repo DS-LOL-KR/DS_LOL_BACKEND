@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express"; // Express 미들웨어 함수 시그니처에 필요한 타입
 import { AppError } from "../lib/AppError"; // 권한 없음(401/403) 에러를 던지기 위해 사용
+import { parseId } from "../lib/ids"; // URL의 :id 검사
 import { prisma } from "../config/prisma"; // 그룹장 여부를 실제 group_members 테이블에서 확인하기 위해 사용
 
 /**
@@ -14,11 +15,8 @@ export async function requireGroupOwner(req: Request, _res: Response, next: Next
     return;
   }
 
-  const groupId = Number(req.params.id);
-  if (!Number.isInteger(groupId)) {
-    next(new AppError(400, "Invalid group id"));
-    return;
-  }
+  const groupId = parseId(req.params.id, next, "Invalid group id");
+  if (groupId === null) return;
 
   try {
     const membership = await prisma.groupMember.findUnique({
@@ -49,11 +47,8 @@ export async function requireGroupMember(req: Request, _res: Response, next: Nex
     return;
   }
 
-  const groupId = Number(req.params.id);
-  if (!Number.isInteger(groupId)) {
-    next(new AppError(400, "Invalid group id"));
-    return;
-  }
+  const groupId = parseId(req.params.id, next, "Invalid group id");
+  if (groupId === null) return;
 
   try {
     const membership = await prisma.groupMember.findUnique({

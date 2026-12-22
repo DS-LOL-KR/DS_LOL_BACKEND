@@ -1,6 +1,7 @@
 import crypto from "node:crypto"; // OAuth state 랜덤 값 생성 + 타이밍 공격 없는 비교
 import type { Request, Response, NextFunction } from "express"; // Express 컨트롤러 함수 시그니처에 필요한 타입
 import * as authService from "./auth.service"; // 실제 구글 인증/JWT 발급 로직은 서비스 계층에 위임
+import { revokeToken } from "./revokedToken.service"; // 로그아웃한 토큰을 서버에서도 못 쓰게 함
 import { env } from "../../config/env"; // 쿠키 secure 옵션, 로그인 후 리다이렉트할 프론트엔드 주소
 import { googleCallbackQuerySchema } from "./auth.schema"; // 콜백 쿼리(code)가 실제로 있는지 검증
 import { logger } from "../../lib/logger"; // 로그인 실패 원인(어느 단계에서 멈췄는지)을 남기기 위해 사용
@@ -102,9 +103,17 @@ export async function googleCallback(req: Request, res: Response): Promise<void>
 }
 
 // POST /auth/logout
-// 서버가 상태를 갖지 않는(stateless) JWT라 서버 쪽에서 따로 무효화할 게 없음 —
-// 클라이언트에 심어둔 쿠키를 지우는 것만으로 로그아웃 처리가 끝남.
-export async function logout(_req: Request, res: Response): Promise<void> {
+// 쿠키를 지우고, 그 토큰을 무효 목록에 넣어서 복사해 둔 토큰으로도 더는 못 들어오게 함.
+// 목록 저장이 실패해도 이 브라우저의 로그아웃은 되게 쿠키는 항상 지움.
+export async function logout(req: Request, res: Response): Promise<void> {
   res.clearCookie(AUTH_COOKIE_NAME, getAuthCookieOptions());
+  const token = req.cookies?.[AUTH_COOKIE_NAME] as string | undefined;
+  if (token) {
+    try {
+      await revokeToken(token);
+    } catch (err) {
+      logger.error("Token revocation failed", { message: err instanceof Error ? err.message : String(err) });
+    }
+  }
   res.status(204).send();
 }

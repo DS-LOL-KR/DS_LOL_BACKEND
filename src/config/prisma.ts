@@ -3,7 +3,7 @@ import { PrismaClient } from "@prisma/client"; // Prisma가 생성한 DB 클라�
 // 개발 중 hot-reload(tsx watch가 파일이 바뀔 때마다 모듈을 다시 실행함) 때문에
 // PrismaClient 인스턴스가 여러 개 생성되는 것을 막기 위한 가드.
 declare global {
-  // eslint-disable-next-line no-var
+   
   var __prisma: PrismaClient | undefined;
 }
 

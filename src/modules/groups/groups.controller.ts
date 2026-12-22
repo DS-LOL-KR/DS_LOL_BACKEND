@@ -1,16 +1,7 @@
 import type { Request, Response, NextFunction } from "express"; // Express 컨트롤러 함수 시그니처에 필요한 타입
 import * as groupsService from "./groups.service"; // 실제 그룹 생성/조회/삭제 등 로직은 서비스 계층에 위임
-import { AppError } from "../../lib/AppError"; // :id/:userId가 숫자가 아닐 때 400으로 명확하게 막기 위해 사용
+import { parseId } from "../../lib/ids"; // URL의 :id 검사(숫자가 아니거나 범위를 넘으면 400)
 import { buildDiscordBotInviteUrl } from "../discord/discord.service"; // "봇 초대 → 그룹 자동 연동" URL 생성
-
-function parseId(raw: string, next: NextFunction): number | null {
-  const id = Number(raw);
-  if (!Number.isInteger(id)) {
-    next(new AppError(400, "Invalid id"));
-    return null;
-  }
-  return id;
-}
 
 // POST /groups
 export async function createGroup(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -38,7 +29,7 @@ export async function getGroup(req: Request, res: Response, next: NextFunction):
     const id = parseId(req.params.id, next);
     if (id === null) return;
 
-    const group = await groupsService.getGroupById(id);
+    const group = await groupsService.getGroupById(id, req.user!.id);
     res.status(200).json({ group });
   } catch (err) {
     next(err);

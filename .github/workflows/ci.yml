@@ -1,4 +1,4 @@
-# PR과 push마다 타입체크·테스트·마이그레이션을 확인함(2026-12-15 추가).
+# PR과 push마다 타입체크·린트·테스트·마이그레이션을 확인함(2026-12-15 추가).
 # 배포는 여기서 안 함 — 운영은 맥북에서 직접(README.local.md).
 name: CI
 
@@ -52,7 +52,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20 # Dockerfile(node:20-alpine)과 맞춤
+          node-version: 24 # Dockerfile(node:24-alpine)과 맞춤
           cache: npm
 
       - run: npm ci
@@ -62,6 +62,9 @@ jobs:
 
       - name: 타입체크 (tsc)
         run: npm run build
+
+      - name: 린트 (eslint)
+        run: npm run lint
 
       - name: 테스트 (vitest)
         run: npx vitest run

@@ -126,7 +126,7 @@ export async function handleMatchButton(
         const detail = await generateTeams(
           match.id,
           { participantUserIds: match.participants.map((p) => p.userId) },
-          { notifyDiscord: false },
+          { notifyDiscord: false, currentParticipantsOnly: true },
         );
         const card = buildTeamCard(detail);
         return { type: 7, data: { embeds: [card.embed], components: card.components } };

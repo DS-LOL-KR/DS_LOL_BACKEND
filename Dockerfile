@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- build 스테이지: 의존성 설치 + Prisma Client 생성 + TypeScript 컴파일 ----
-FROM node:20-alpine AS build
+FROM node:24-alpine AS build
 WORKDIR /app
 
 # Alpine 기본 이미지에는 OpenSSL이 없어서 Prisma가 "libssl 버전을 못 찾음" 경고를
@@ -21,7 +21,7 @@ COPY src ./src
 RUN npm run build
 
 # ---- runtime 스테이지: 실행에 필요한 산출물만 담은 최종 이미지 ----
-FROM node:20-alpine AS runtime
+FROM node:24-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
