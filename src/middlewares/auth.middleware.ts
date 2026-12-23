@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from "express"; // Express 미들웨어 함수 시그니처에 필요한 타입
 import jwt from "jsonwebtoken"; // 쿠키에 담긴 JWT를 검증/디코딩하기 위해 사용
 import { AppError } from "../lib/AppError"; // 인증 실패를 401 에러로 통일해서 던지기 위해 사용
-import { isTokenRevoked } from "../modules/auth/revokedToken.service"; // 로그아웃한 토큰인지 확인
+import { isTokenRevoked } from "../modules/auth/revokedToken.service"; // 로그아웃한 토큰이나 탈퇴한 계정인지 확인
 import { env } from "../config/env"; // JWT_SECRET — 서명 검증에 사용
 
 // auth.service.ts의 jwt.sign()에서 담아준 payload 형태와 맞춰야 함
@@ -42,7 +42,7 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
   }
 
   try {
-    if (await isTokenRevoked(token)) {
+    if (await isTokenRevoked(token, user.id)) {
       next(new AppError(401, "Unauthorized"));
       return;
     }

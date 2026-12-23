@@ -31,7 +31,7 @@ export async function getMe(userId: number) {
 
 // API 명세서: GET /users/:id — 다른 사용자 프로필 조회 (공개 정보만)
 export async function getUserById(id: number) {
-  const user = await prisma.user.findUnique({ where: { id }, select: PUBLIC_USER_SELECT });
+  const user = await prisma.user.findUnique({ where: { id, deletedAt: null }, select: PUBLIC_USER_SELECT });
 
   if (!user) {
     throw new AppError(404, "사용자를 찾을 수 없습니다.");

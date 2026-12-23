@@ -136,17 +136,21 @@ function assertLolAccount(account: { game: { code: string } }): void {
 export async function deleteGameAccount(userId: number, gameAccountId: number): Promise<void> {
   await findOwnedGameAccountOrThrow(userId, gameAccountId);
 
-  // game_accounts를 참조하는 자식 테이블을 먼저 지우지 않으면 외래키 제약(P2003)에
-  // 걸려서 삭제가 실패함. deleteMany는 대상이 0건이어도 에러 없이 통과함.
-  // (match_histories 자체는 안 지움 — 다른 계정이 같은 매치를 참조 중일 수 있어서
-  // 공유 데이터로 남겨두고, 이 계정의 참여 기록(match_history_participants)만 지움.)
-  await prisma.$transaction([
-    prisma.matchHistoryParticipant.deleteMany({ where: { gameAccountId } }),
-    prisma.championMastery.deleteMany({ where: { gameAccountId } }),
-    prisma.userPositionStat.deleteMany({ where: { gameAccountId } }),
-    prisma.userGameStat.deleteMany({ where: { gameAccountId } }),
-    prisma.gameAccount.delete({ where: { id: gameAccountId } }),
-  ]);
+  await prisma.$transaction((tx) => purgeGameAccounts(tx, [gameAccountId]));
+}
+
+// 게임 계정과 거기 딸린 전적·숙련도·라인 기록을 지움 — 연동 해제와 회원 탈퇴가 같이 씀.
+// game_accounts를 참조하는 자식 테이블을 먼저 지우지 않으면 외래키 제약(P2003)에
+// 걸려서 삭제가 실패함. deleteMany는 대상이 0건이어도 에러 없이 통과함.
+// (match_histories 자체는 안 지움 — 다른 계정이 같은 매치를 참조 중일 수 있어서
+// 공유 데이터로 남겨두고, 이 계정의 참여 기록(match_history_participants)만 지움.)
+export async function purgeGameAccounts(tx: Prisma.TransactionClient, gameAccountIds: number[]): Promise<void> {
+  const where = { gameAccountId: { in: gameAccountIds } };
+  await tx.matchHistoryParticipant.deleteMany({ where });
+  await tx.championMastery.deleteMany({ where });
+  await tx.userPositionStat.deleteMany({ where });
+  await tx.userGameStat.deleteMany({ where });
+  await tx.gameAccount.deleteMany({ where: { id: { in: gameAccountIds } } });
 }
 
 // 실제 갱신 로직 (소유권 체크 없이) — API 경로(refreshGameAccountStats)와
