@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client"; // 트랜잭션 클라이언트 타입(내전 결과 반영/삭제를 한 트랜잭션으로 묶음)
 import { prisma } from "../../config/prisma"; // custom_matches, custom_match_participants 등 테이블 접근
 import { AppError } from "../../lib/AppError"; // 400/403/404/409 등 의도된 에러를 명확하게 표현하기 위해 사용
-import { balanceTeams, type TeamBalancerParticipant } from "../../lib/teamBalancer"; // 실제 팀 배정 알고리즘
+import { balanceTeams, LANES, type TeamBalancerParticipant } from "../../lib/teamBalancer"; // 실제 팀 배정 알고리즘
 import { lineMmr, loadGroupRatings, type GroupRating } from "./groupRatings"; // 그룹별 MMR·라인 MMR(참가자 전원을 한 번에 조회)
 import { recomputeMmrForUsers } from "../game-accounts/game-accounts.service"; // 바뀐 내전/평가 기록으로 매너·MMR·라인 MMR 재계산
 import { sendDiscordNotification } from "../../lib/discord"; // 팀 구성/내전 종료를 그룹 디스코드 채널에 알리기 위해 사용
@@ -141,11 +141,16 @@ export async function getMatchById(matchId: number) {
   return buildMatchDetail(await findMatchOrThrow(matchId));
 }
 
-// 팀 구성 입력 — 그 그룹 기준 선호 라인과 그 라인 MMR(그룹 MMR·라인 기록은 groupRatings.ts).
-// 연결된 계정이 없으면 기본값(1000, 라인 없음).
+// 팀 구성 입력 — 그 그룹 기준 선호 라인과 라인마다의 MMR(그룹 MMR·라인 기록은 groupRatings.ts).
+// 주 라인이 아닌 곳에 배정될 수도 있어서 5개 라인 값을 다 넘김 — 화면의 예상 승률과 결과 입력(Elo)도
+// 배정된 라인의 이 값을 씀. 연결된 계정이 없으면 기본값(1000, 라인 없음).
 function toBalancerParticipant(userId: number, rating: GroupRating | undefined): TeamBalancerParticipant {
-  const preferredPosition = rating?.preferredPosition ?? null;
-  return { userId, mmr: lineMmr(rating, preferredPosition), preferredPosition };
+  return {
+    userId,
+    mmr: lineMmr(rating, null),
+    preferredPosition: rating?.preferredPosition ?? null,
+    laneMmr: Object.fromEntries(LANES.map((lane) => [lane, lineMmr(rating, lane)])),
+  };
 }
 
 // 라이엇이 정식 랭크 점수(LP)를 안 주는 것처럼 우리도 별도 랭크 점수가 없어서,
