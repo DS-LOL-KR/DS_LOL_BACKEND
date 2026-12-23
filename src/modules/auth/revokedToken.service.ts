@@ -24,7 +24,12 @@ export async function revokeToken(token: string): Promise<void> {
   await prisma.revokedToken.deleteMany({ where: { expiresAt: { lt: new Date() } } });
 }
 
-export async function isTokenRevoked(token: string): Promise<boolean> {
-  const row = await prisma.revokedToken.findUnique({ where: { tokenHash: hashToken(token) }, select: { tokenHash: true } });
-  return row !== null;
+// 로그아웃했거나 탈퇴한 계정의 토큰이면 true. 탈퇴는 그 사람의 모든 기기에서 바로 풀려야 하는데 다른
+// 기기의 토큰은 서버가 모르니까, 토큰 목록이 아니라 계정 상태로 확인함(2026-12-23).
+export async function isTokenRevoked(token: string, userId: number): Promise<boolean> {
+  const [row, user] = await Promise.all([
+    prisma.revokedToken.findUnique({ where: { tokenHash: hashToken(token) }, select: { tokenHash: true } }),
+    prisma.user.findUnique({ where: { id: userId }, select: { deletedAt: true } }),
+  ]);
+  return row !== null || user === null || user.deletedAt !== null;
 }

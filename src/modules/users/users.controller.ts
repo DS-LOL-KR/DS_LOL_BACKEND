@@ -1,5 +1,7 @@
 import type { Request, Response, NextFunction } from "express"; // Express 컨트롤러 함수 시그니처에 필요한 타입
 import * as usersService from "./users.service"; // 실제 프로필 조회/수정 로직은 서비스 계층에 위임
+import { deleteAccount } from "./accountDeletion.service"; // 회원 탈퇴
+import { clearAuthCookie } from "../auth/auth.controller"; // 탈퇴하면 이 브라우저의 로그인 쿠키도 지움
 import { AppError } from "../../lib/AppError"; // :id가 숫자가 아닐 때 400으로 명확하게 막기 위해 사용
 import { parseId } from "../../lib/ids"; // URL의 :id 검사
 import { linkDiscordAccount, unlinkDiscordAccount } from "../discord/discordLink.service"; // 디스코드 계정 연결/해제
@@ -32,6 +34,17 @@ export async function updateMe(req: Request, res: Response, next: NextFunction):
   try {
     const user = await usersService.updateMe(req.user!.id, req.body);
     res.status(200).json({ user });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// DELETE /users/me — 회원 탈퇴
+export async function deleteMe(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    await deleteAccount(req.user!.id);
+    clearAuthCookie(res);
+    res.status(204).send();
   } catch (err) {
     next(err);
   }

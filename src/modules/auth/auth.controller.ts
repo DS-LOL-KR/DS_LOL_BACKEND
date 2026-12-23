@@ -28,6 +28,11 @@ function getAuthCookieOptions() {
   };
 }
 
+// 로그아웃과 회원 탈퇴가 같이 씀
+export function clearAuthCookie(res: Response): void {
+  res.clearCookie(AUTH_COOKIE_NAME, getAuthCookieOptions());
+}
+
 // 구글 로그인 state(2026-12-14). state 없이는 공격자가 "자기 구글 계정으로 받은 code"가 담긴
 // 콜백 링크를 피해자에게 열게 해서, 피해자 브라우저를 공격자 계정으로 로그인시킬 수 있었음
 // (login CSRF — 피해자가 모르고 공격자 계정에 디스코드를 연결하거나 정보를 입력하게 됨).
@@ -106,7 +111,7 @@ export async function googleCallback(req: Request, res: Response): Promise<void>
 // 쿠키를 지우고, 그 토큰을 무효 목록에 넣어서 복사해 둔 토큰으로도 더는 못 들어오게 함.
 // 목록 저장이 실패해도 이 브라우저의 로그아웃은 되게 쿠키는 항상 지움.
 export async function logout(req: Request, res: Response): Promise<void> {
-  res.clearCookie(AUTH_COOKIE_NAME, getAuthCookieOptions());
+  clearAuthCookie(res);
   const token = req.cookies?.[AUTH_COOKIE_NAME] as string | undefined;
   if (token) {
     try {

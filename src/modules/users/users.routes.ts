@@ -14,6 +14,7 @@ export const usersRouter = Router();
 
 usersRouter.get("/me", authMiddleware, usersController.getMe);
 usersRouter.patch("/me", authMiddleware, validate(updateMeSchema), usersController.updateMe);
+usersRouter.delete("/me", authMiddleware, usersController.deleteMe);
 usersRouter.get("/:id", authMiddleware, usersController.getUser);
 
 // API 명세서: POST/DELETE /users/me/discord — 디스코드 계정 연결(봇이 준 링크의 token)/해제
