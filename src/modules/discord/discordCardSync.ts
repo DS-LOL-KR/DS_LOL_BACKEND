@@ -2,9 +2,10 @@ import axios from "axios"; // 봇 계정으로 디스코드 메시지를 직접 
 import { prisma } from "../../config/prisma"; // custom_matches의 디스코드 카드 위치 저장/조회
 import { env } from "../../config/env"; // DISCORD_BOT_TOKEN
 import { logger } from "../../lib/logger"; // 카드 수정 실패(권한 없음, 메시지 삭제됨 등)를 남기기 위해 사용
-import { EMBED_COLOR, buildMatchResultEmbed, type DiscordEmbed } from "../../lib/discordEmbeds"; // 결과/삭제 카드 디자인
+import { lookupWebhookChannel } from "../../lib/discord"; // 그룹 알림 채널이 어디인지
+import { EMBED_COLOR, type DiscordEmbed } from "../../lib/discordEmbeds"; // 삭제 카드 디자인
 import { getMatchById, notifyGroupDiscord } from "../matches/matches.service"; // 카드에 넣을 현재 상태 + 카드가 없을 때 웹후크 알림
-import { buildResultCardButtons, buildTeamCard } from "./discordMatch.service"; // 팀/결과 카드(버튼 포함)
+import { buildResultCard, buildTeamCard } from "./discordMatch.service"; // 팀/결과 카드(버튼 포함)
 import { renderRecruitMessage } from "./discordRecruit.service"; // 아직 모집 중인 내전의 모집 메시지
 import type { DiscordInteraction, DiscordInteractionResponse, DiscordMessageData } from "./discord.types";
 
@@ -116,10 +117,8 @@ export async function buildCardForMatch(matchId: number): Promise<DiscordMessage
     const card = buildTeamCard(detail);
     return { embeds: [card.embed], components: card.components };
   }
-  return {
-    embeds: [buildMatchResultEmbed(detail.id, detail.winningTeam!, detail.participants, new Date())],
-    components: buildResultCardButtons(detail.id),
-  };
+  const card = await buildResultCard(detail);
+  return { embeds: [card.embed], components: card.components };
 }
 
 export async function getMatchCardRef(matchId: number): Promise<DiscordMessageRef | undefined> {
@@ -132,14 +131,76 @@ export async function getMatchCardRef(matchId: number): Promise<DiscordMessageRe
     : undefined;
 }
 
-// 웹에서 팀 구성/수정/결과 입력 후 호출. 카드가 있으면 카드를 고치고, 카드가 없거나 고치지 못했을
-// 때만 그룹 웹후크로 알림(fallback) — 카드를 고쳤는데 같은 채널에 알림까지 가면 중복이라.
+// 웹에서 만든 판은 디스코드 카드가 없어서 [매너 평가] 버튼을 볼 곳이 없었음(2026-12-24, 그때까지 끝난
+// 38판이 전부 웹). 그룹이 등록한 알림 채널에 봇이 새 카드를 올리고 위치를 기억함.
+// 웹후크가 연동된 서버와 다른 서버를 가리키면 버튼을 눌러도 그룹을 못 찾으니 올리지 않음.
+async function postCard(matchId: number, groupId: number): Promise<boolean> {
+  if (!env.DISCORD_BOT_TOKEN) return false;
+  const group = await prisma.group.findUnique({
+    where: { id: groupId },
+    select: { discordWebhookUrl: true, discordGuildId: true },
+  });
+  if (!group?.discordWebhookUrl || !group.discordGuildId) return false;
+  const target = await lookupWebhookChannel(group.discordWebhookUrl);
+  if (!target || target.guildId !== group.discordGuildId) return false;
+
+  const card = await buildCardForMatch(matchId);
+  try {
+    const { data } = await axios.post<{ id: string }>(
+      `${DISCORD_API}/channels/${target.channelId}/messages`,
+      { embeds: card.embeds, components: card.components },
+      { headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` }, timeout: 10_000 },
+    );
+    await rememberMatchCard(matchId, { channelId: target.channelId, messageId: data.id });
+    return true;
+  } catch (err) {
+    logger.error("Failed to post discord card", {
+      matchId,
+      status: axios.isAxiosError(err) ? err.response?.status : undefined,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
+// 매너 평가가 저장된 뒤 카드의 "n/m명 완료"를 갱신. 경기 직후 여러 명이 한꺼번에 평가하므로
+// 잠깐 모았다가 한 번만 고침(디스코드 채널별 요청 제한).
+const REFRESH_DELAY_MS = 2000;
+const pendingRefresh = new Set<number>();
+
+export function refreshCardSoon(matchId: number): void {
+  if (pendingRefresh.has(matchId)) return;
+  pendingRefresh.add(matchId);
+  setTimeout(() => {
+    pendingRefresh.delete(matchId); // 고치는 도중 들어온 평가는 다음 갱신이 맡게 먼저 지움
+    void refreshCard(matchId);
+  }, REFRESH_DELAY_MS).unref();
+}
+
+async function refreshCard(matchId: number): Promise<void> {
+  try {
+    const ref = await getMatchCardRef(matchId);
+    if (ref) await editCard(ref, await buildCardForMatch(matchId));
+  } catch (err) {
+    logger.error("Failed to refresh discord card", { matchId, message: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+// 웹에서 팀 구성/수정/결과 입력 후 호출. 카드가 있으면 카드를 고치고, 없으면 postNewCard일 때(결과 입력)
+// 새로 올림. 둘 다 못 했을 때만 그룹 웹후크로 알림(fallback) — 같은 채널에 두 번 가면 중복이라.
 // 응답을 늦추지 않게 호출부에서 await 없이 부르므로 여기서 에러를 전부 삼킴.
-export async function announceMatchChange(matchId: number, groupId: number, fallbackEmbed?: DiscordEmbed): Promise<void> {
+export async function announceMatchChange(
+  matchId: number,
+  groupId: number,
+  fallbackEmbed?: DiscordEmbed,
+  options: { postNewCard?: boolean } = {},
+): Promise<void> {
   try {
     const ref = await getMatchCardRef(matchId);
     const edited = ref ? await editCard(ref, await buildCardForMatch(matchId)) : false;
-    if (!edited && fallbackEmbed) await notifyGroupDiscord(groupId, fallbackEmbed);
+    if (edited) return;
+    if (options.postNewCard && (await postCard(matchId, groupId))) return;
+    if (fallbackEmbed) await notifyGroupDiscord(groupId, fallbackEmbed);
   } catch (err) {
     logger.error("Failed to announce match change", { matchId, message: err instanceof Error ? err.message : String(err) });
   }

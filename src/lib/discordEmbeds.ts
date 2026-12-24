@@ -100,6 +100,7 @@ export function buildMatchResultEmbed(
   winningTeam: "TEAM_A" | "TEAM_B",
   players: ResultPlayer[],
   playedAt: Date,
+  rating?: { done: number; total: number }, // 매너 평가 참여 인원 — 평가 버튼이 붙는 결과 카드에만 넣음
 ): DiscordEmbed {
   const redWon = winningTeam === "TEAM_A";
   const winners = players.filter((p) => p.assignedTeam === winningTeam);
@@ -108,7 +109,7 @@ export function buildMatchResultEmbed(
 
   return {
     title: `🏆 ${redWon ? "🔴 레드팀" : "🔵 블루팀"} 승리!`,
-    description: `-# 내전 #${matchId}`,
+    description: `-# 내전 #${matchId}` + (rating ? `\n⭐ 매너 평가 **${rating.done}/${rating.total}명** 완료` : ""),
     color: redWon ? EMBED_COLOR.red : EMBED_COLOR.blue,
     fields: [
       { name: `✅ 승리 · ${redWon ? "레드팀" : "블루팀"}`, value: fieldValue(winners.map(line)), inline: true },

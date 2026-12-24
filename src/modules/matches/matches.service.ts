@@ -602,6 +602,48 @@ export async function createEvaluation(
 // 없어서, 매치 상세를 새로고침/재방문할 때마다 이미 평가한 사람한테도 평가
 // 모달이 다시 뜨던 문제 수정용(2026-09-13, 문의로 확인됨 — 프론트가 그동안
 // 세션 안 로컬 state로만 "제출 완료"를 추적해서 새로고침하면 초기화됐음).
+// 디스코드 매너 평가 — 고른 여러 명에게 같은 점수를 한 번에 남김(2026-12-24). 이미 평가한 사람은
+// 건너뛰고(두 번 눌러도 안전) 새로 저장된 사람 id만 돌려줌. 저장과 점수 반영은 한 트랜잭션.
+export async function createEvaluations(
+  matchId: number,
+  evaluatorId: number,
+  targetIds: number[],
+  score: number,
+): Promise<number[]> {
+  const match = await findMatchOrThrow(matchId);
+  if (match.status !== "FINISHED") {
+    throw new AppError(409, "종료된 내전에서만 평가를 남길 수 있습니다.");
+  }
+  if (targetIds.includes(evaluatorId)) {
+    throw new AppError(400, "본인을 평가할 수 없습니다.");
+  }
+  const participantUserIds = new Set(match.participants.map((p) => p.userId));
+  if (![evaluatorId, ...targetIds].every((id) => participantUserIds.has(id))) {
+    throw new AppError(400, "이 내전의 참가자만 서로 평가할 수 있습니다.");
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const created = await tx.userEvaluation.createManyAndReturn({
+      data: [...new Set(targetIds)].map((targetId) => ({ matchId, evaluatorId, targetId, score })),
+      skipDuplicates: true,
+      select: { targetId: true },
+    });
+    const createdIds = created.map((e) => e.targetId);
+    if (createdIds.length > 0) await recomputeMmrForUsers(createdIds, match.gameId, tx);
+    return createdIds;
+  }, { timeout: MATCH_MMR_TX_TIMEOUT_MS });
+}
+
+// 이 판에서 매너 평가를 한 명이라도 남긴 참가자 수 — 결과 카드에 인원만 보여줌(누가 누구에게 줬는지는 비공개)
+export async function countEvaluators(matchId: number): Promise<number> {
+  const rows = await prisma.userEvaluation.findMany({
+    where: { matchId },
+    distinct: ["evaluatorId"],
+    select: { evaluatorId: true },
+  });
+  return rows.length;
+}
+
 // API 명세서: GET /matches/:id/evaluations/me
 export async function getMyEvaluatedTargetIds(matchId: number, evaluatorId: number): Promise<number[]> {
   const evaluations = await prisma.userEvaluation.findMany({

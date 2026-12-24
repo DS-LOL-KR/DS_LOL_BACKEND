@@ -4,7 +4,7 @@ import { AppError } from "../../lib/AppError"; // :id가 숫자가 아닐 때 40
 import { parseId } from "../../lib/ids"; // URL의 :id 검사(숫자가 아니거나 범위를 넘으면 400)
 import { listMatchesQuerySchema, myMmrHistoryQuerySchema } from "./matches.schema"; // 목록 조회의 쿼리(limit/before/groupId) 검증용
 import { buildMatchResultEmbed, buildTeamsEmbed } from "../../lib/discordEmbeds"; // 디스코드 카드가 없을 때 웹후크 알림 내용
-import { announceMatchChange, getMatchCardRef, markMatchCardDeleted } from "../discord/discordCardSync"; // 디스코드에서 만든 내전이면 그 카드도 같이 고침
+import { announceMatchChange, getMatchCardRef, markMatchCardDeleted, refreshCardSoon } from "../discord/discordCardSync"; // 디스코드에서 만든 내전이면 그 카드도 같이 고침
 
 // POST /groups/:id/matches
 export async function createMatch(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -92,6 +92,7 @@ export async function finishMatch(req: Request, res: Response, next: NextFunctio
       match.id,
       match.groupId,
       buildMatchResultEmbed(match.id, req.body.winningTeam, match.participants, new Date()),
+      { postNewCard: true }, // 웹에서 만든 판도 디스코드에서 매너 평가를 할 수 있게 결과 카드를 올림
     );
   } catch (err) {
     next(err);
@@ -119,6 +120,7 @@ export async function createEvaluation(req: Request, res: Response, next: NextFu
 
     const evaluation = await matchesService.createEvaluation(id, req.user!.id, req.body);
     res.status(201).json({ evaluation });
+    refreshCardSoon(id); // 결과 카드의 평가 인원
   } catch (err) {
     next(err);
   }
