@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"; // 테스트 러너의 기본 함수들 (테스트 그룹/케이스/검증)
 import {
+  buildRateMenus,
   buildResultCardButtons,
   buildTeamCardButtons,
   parseMatchCustomId,
@@ -33,15 +34,26 @@ describe("parseMatchCustomId", () => {
   });
 });
 
-describe("parseRateCustomId", () => {
-  it("reads the picker and score buttons", () => {
-    expect(parseRateCustomId("rate:pick:3")).toEqual({ kind: "pick", matchId: 3 });
-    expect(parseRateCustomId("rate:score:3:77:5")).toEqual({ kind: "score", matchId: 3, targetId: 77, score: 5 });
+describe("manner rating menus", () => {
+  const targets = [
+    { userId: 7, nickname: "가", assignedTeam: "TEAM_A" as const },
+    { userId: 8, nickname: "나", assignedTeam: "TEAM_B" as const },
+  ];
+
+  it("offers one multi-select for good and one for bad", () => {
+    const menus = buildRateMenus(3, targets).map((row) => row.components[0]);
+    expect(menus.map((m) => m.custom_id)).toEqual(["rate:good:3", "rate:bad:3"]);
+    for (const menu of menus) {
+      expect(menu).toMatchObject({ type: 3, min_values: 1, max_values: 2 });
+      expect((menu as { options: Array<{ value: string }> }).options.map((o) => o.value)).toEqual(["7", "8"]);
+    }
   });
 
-  it("rejects scores outside 1-5", () => {
-    expect(parseRateCustomId("rate:score:3:77:6")).toBeNull();
-    expect(parseRateCustomId("rate:score:3:77:0")).toBeNull();
+  it("reads its own custom ids and rejects the old ones", () => {
+    expect(parseRateCustomId("rate:good:3")).toEqual({ kind: "good", matchId: 3 });
+    expect(parseRateCustomId("rate:bad:3")).toEqual({ kind: "bad", matchId: 3 });
+    expect(parseRateCustomId("rate:score:3:77:5")).toBeNull();
+    expect(parseRateCustomId("rate:good:x")).toBeNull();
   });
 });
 

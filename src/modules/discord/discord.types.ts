@@ -58,6 +58,9 @@ export interface DiscordStringSelect {
   type: 3;
   custom_id: string;
   placeholder?: string;
+  // 고를 수 있는 최소/최대 개수(생략하면 1개)
+  min_values?: number;
+  max_values?: number;
   options: Array<{ label: string; value: string; description?: string; emoji?: { name: string } }>;
 }
 

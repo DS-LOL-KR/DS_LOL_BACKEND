@@ -12,9 +12,9 @@ import {
   verifyDiscordOAuthState,
 } from "./discord.service";
 import { DEFAULT_RECRUIT_SIZE, handleRecruitButton, startRecruit } from "./discordRecruit.service"; // /내전모집 + 모집 버튼
-import { handleMatchButton, handleRateInteraction } from "./discordMatch.service"; // 팀·결과 카드 버튼 + 매너 평가
+import { handleMatchButton, handleRateInteraction, parseRateCustomId } from "./discordMatch.service"; // 팀·결과 카드 버튼 + 매너 평가
 import { respondWithinDeadline } from "./discordDeferred"; // 3초 제한 안전장치(늦으면 미뤘다가 전달)
-import { trackCard } from "./discordCardSync"; // 응답이 내전 카드면 메시지 위치 기록(웹에서 바뀌면 봇이 고침)
+import { refreshCardSoon, trackCard } from "./discordCardSync"; // 응답이 내전 카드면 메시지 위치 기록(웹에서 바뀌면 봇이 고침)
 import {
   DISCORD_EPHEMERAL_FLAG,
   type DiscordInteraction,
@@ -147,7 +147,12 @@ async function routeInteraction(body: DiscordInteraction): Promise<DiscordIntera
       if (customId.startsWith("match:")) return handleMatchButton(guildId, discordUserId, customId);
       if (customId.startsWith("results:")) return handleResultsButton(guildId, customId);
       if (customId.startsWith("tier:")) return handleTierButton(guildId, discordUserId, customId);
-      if (customId.startsWith("rate:")) return handleRateInteraction(guildId, discordUserId, customId, body.data?.values);
+      if (customId.startsWith("rate:")) {
+        const response = await handleRateInteraction(guildId, discordUserId, customId, body.data?.values);
+        const rated = parseRateCustomId(customId);
+        if (rated && response.type === 7) refreshCardSoon(rated.matchId); // 결과 카드의 평가 인원
+        return response;
+      }
     }
   }
 
