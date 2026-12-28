@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client"; // 내전/유저 행 타입
 import { prisma } from "../../config/prisma"; // 내전/참가자 조회
 import { AppError } from "../../lib/AppError"; // 결과 입력·재추첨 쪽에서 던진 의도된 에러를 안내 메시지로 바꾸기 위해 사용
-import { buildMatchResultEmbed, buildTeamsEmbed } from "../../lib/discordEmbeds"; // 팀/결과 카드 디자인(웹후크 알림과 공용)
+import { buildMatchResultEmbed, buildTeamsEmbed } from "../../lib/discordEmbeds"; // 팀/결과 카드 디자인(웹 알림과 공용)
 import {
   countEvaluators,
   createEvaluations,
@@ -118,7 +118,7 @@ export async function handleMatchButton(
       case "win_blue": {
         if (!canManage) return ephemeral("이 판 참가자나 그룹장만 결과를 입력할 수 있어요.");
         const winningTeam = parsed.action === "win_red" ? "TEAM_A" : "TEAM_B";
-        const detail = await finishMatch(match.id, { winningTeam }, { notifyDiscord: false });
+        const detail = await finishMatch(match.id, { winningTeam });
         const card = await buildResultCard(detail);
         return { type: 7, data: { embeds: [card.embed], components: card.components } };
       }
@@ -129,7 +129,7 @@ export async function handleMatchButton(
         const detail = await generateTeams(
           match.id,
           { participantUserIds: match.participants.map((p) => p.userId) },
-          { notifyDiscord: false, currentParticipantsOnly: true },
+          { currentParticipantsOnly: true },
         );
         const card = buildTeamCard(detail);
         return { type: 7, data: { embeds: [card.embed], components: card.components } };

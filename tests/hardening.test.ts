@@ -18,7 +18,6 @@ const { toId, MAX_ID } = await import("../src/lib/ids");
 const { toPrismaAppError } = await import("../src/lib/prismaError");
 const { isFreshTimestamp } = await import("../src/modules/discord/discord.controller");
 const { formatKstDate } = await import("../src/modules/discord/discord.service");
-const { hideWebhookFromMembers } = await import("../src/modules/groups/groups.service");
 const { claimManualRiotCall, releaseClaimOnFailure } = await import("../src/modules/game-accounts/game-accounts.service");
 
 const token = jwt.sign({ id: 1, email: "a@b.c" }, env.JWT_SECRET, { expiresIn: "10m" });
@@ -96,14 +95,6 @@ describe("discord", () => {
   it("shows match dates in Korean time", () => {
     expect(formatKstDate(new Date("2026-12-21T16:00:00Z"))).toBe("12/22"); // 한국 22일 01시
     expect(formatKstDate(new Date("2026-12-22T14:59:00Z"))).toBe("12/22");
-  });
-});
-
-describe("group webhook url", () => {
-  it("is only visible to the owner", () => {
-    const group = { ownerId: 1, discordWebhookUrl: "https://discord.com/api/webhooks/x" };
-    expect(hideWebhookFromMembers(group, 1).discordWebhookUrl).toBe(group.discordWebhookUrl);
-    expect(hideWebhookFromMembers(group, 2).discordWebhookUrl).toBeNull();
   });
 });
 

@@ -1,6 +1,6 @@
-// 디스코드로 보내는 메시지(슬래시 명령어 답장, /내전모집, 웹후크 알림)를 전부 임베드
+// 디스코드로 보내는 메시지(슬래시 명령어 답장, /내전모집, 웹 알림)를 전부 임베드
 // (카드 형태)로 통일하기 위한 공용 빌더(2026-09-29). 예전엔 평범한 텍스트 + 코드 블록이라
-// 채팅에서 눈에 잘 안 띄었음. 웹후크(matches.service.ts)와 봇 답장(discord 모듈)이 같은
+// 채팅에서 눈에 잘 안 띄었음. 웹 알림(matches.controller.ts)과 봇 답장(discord 모듈)이 같은
 // 디자인을 쓰도록 lib에 둠.
 //
 // 글자 크기는 디스코드 마크다운으로 조절함 — description/field value 안에서
@@ -59,8 +59,8 @@ export interface TeamSummaryView {
   balancePercent: number;
 }
 
-// 팀 구성 완료 — 웹 팀 구성 웹후크 알림과 디스코드 /내전모집 [확정] 결과가 같이 씀
-// footerHint: 웹에서 짠 팀(웹후크 알림)은 웹에서 결과를 넣고, 디스코드 팀 카드는 아래 버튼으로 넣음
+// 팀 구성 완료 — 웹 팀 구성 알림과 디스코드 /내전모집 [확정] 결과가 같이 씀
+// footerHint: 웹에서 짠 팀은 웹에서 결과를 넣고, 디스코드 팀 카드는 아래 버튼으로 넣음
 export function buildTeamsEmbed(
   matchId: number,
   players: TeamPlayer[],
@@ -94,7 +94,7 @@ export interface ResultPlayer {
   mmrChange: number;
 }
 
-// 내전 결과 — 웹 내전 종료 웹후크 알림과 /내전결과가 같이 씀
+// 내전 결과 — 결과 카드와 /내전결과가 같이 씀
 export function buildMatchResultEmbed(
   matchId: number,
   winningTeam: "TEAM_A" | "TEAM_B",

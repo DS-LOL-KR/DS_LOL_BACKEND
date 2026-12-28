@@ -37,6 +37,8 @@ export interface DiscordInteraction {
   data?: DiscordInteractionData;
   // 버튼이 붙어 있던 메시지와 그 채널 — 이 메시지가 내전 카드가 되면 위치를 저장해둠(discordCardSync)
   channel_id?: string;
+  // 이 채널에서 봇이 가진 권한(비트 묶음, 십진수 문자열) — /알림채널에서 글을 쓸 수 있는지 확인
+  app_permissions?: string;
   message?: { id: string; channel_id?: string };
   // 응답을 미룬 뒤(deferred) 결과를 보낼 때 쓰는 앱 ID와 인터랙션 토큰(15분 유효)
   application_id?: string;

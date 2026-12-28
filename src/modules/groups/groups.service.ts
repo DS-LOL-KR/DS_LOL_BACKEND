@@ -8,7 +8,6 @@ import type {
   JoinGroupInput,
   TransferOwnerInput,
   UpdateDiscordGuildInput,
-  UpdateDiscordWebhookInput,
 } from "./groups.schema"; // 각 요청 바디의 형태를 명시하기 위해 사용
 
 // 8자리 대문자 16진수 (예: "A1B2C3D4") — 충돌 가능성은 극히 낮지만, 혹시 겹치면
@@ -45,29 +44,19 @@ export async function createGroup(ownerId: number, input: CreateGroupInput) {
   throw new AppError(500, "초대 코드 생성에 실패했습니다. 다시 시도해주세요.");
 }
 
-// 웹후크 URL은 아는 사람은 누구나 그 채널에 글을 쓸 수 있는 비밀값이라 그룹장에게만 내려줌. 예전엔
-// 그룹 조회 응답에 그대로 있어서 멤버 전원이 볼 수 있었음(2026-12-22).
-export function hideWebhookFromMembers<T extends { ownerId: number; discordWebhookUrl: string | null }>(
-  group: T,
-  viewerId: number,
-): T {
-  return group.ownerId === viewerId ? group : { ...group, discordWebhookUrl: null };
-}
-
 // API 명세서: GET /groups
 // "내가 속한 그룹만" vs "전체 그룹" 중 명세서에 상세가 없어, group_members
 // 기준으로 내가 속한 그룹만 보여주는 쪽으로 결정.
 export async function listGroups(userId: number) {
-  const groups = await prisma.group.findMany({
+  return prisma.group.findMany({
     where: { members: { some: { userId } } },
   });
-  return groups.map((group) => hideWebhookFromMembers(group, userId));
 }
 
 // 기능명세서: "그룹원 목록 보기"
 // API 명세서: GET /groups/:id
 // 별도 "멤버 목록" 엔드포인트가 명세서에 없어서, 그룹 상세 조회에 멤버 목록을 포함시킴.
-export async function getGroupById(groupId: number, viewerId: number) {
+export async function getGroupById(groupId: number) {
   const group = await prisma.group.findUnique({
     where: { id: groupId },
     include: {
@@ -81,7 +70,7 @@ export async function getGroupById(groupId: number, viewerId: number) {
     throw new AppError(404, "그룹을 찾을 수 없습니다.");
   }
 
-  return hideWebhookFromMembers(group, viewerId);
+  return group;
 }
 
 // 기능명세서: "그룹 삭제"
@@ -149,21 +138,7 @@ export async function transferOwner(groupId: number, input: TransferOwnerInput) 
       where: { groupId_userId: { groupId, userId: group.ownerId } },
       data: { role: "MEMBER" },
     });
-    return hideWebhookFromMembers(await tx.group.findUniqueOrThrow({ where: { id: groupId } }), group.ownerId);
-  });
-}
-
-// API 명세서: PATCH /groups/:id/discord-webhook (그룹장 전용, requireGroupOwner
-// 미들웨어가 이미 걸러줌 — 여기서는 그룹 존재 여부만 확인)
-export async function updateDiscordWebhook(groupId: number, input: UpdateDiscordWebhookInput) {
-  const group = await prisma.group.findUnique({ where: { id: groupId } });
-  if (!group) {
-    throw new AppError(404, "그룹을 찾을 수 없습니다.");
-  }
-
-  return prisma.group.update({
-    where: { id: groupId },
-    data: { discordWebhookUrl: input.webhookUrl },
+    return tx.group.findUniqueOrThrow({ where: { id: groupId } });
   });
 }
 
@@ -178,7 +153,11 @@ export async function updateDiscordGuild(groupId: number, input: UpdateDiscordGu
   try {
     return await prisma.group.update({
       where: { id: groupId },
-      data: { discordGuildId: input.guildId },
+      data: {
+        discordGuildId: input.guildId,
+        // 다른 서버로 바꾸거나 연동을 끊으면 예전 서버의 알림 채널은 지움(2026-12-28)
+        ...(group.discordGuildId !== input.guildId && { discordChannelId: null }),
+      },
     });
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {

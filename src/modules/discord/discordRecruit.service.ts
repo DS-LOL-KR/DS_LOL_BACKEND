@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client"; // 같은 사람이 [참가]를 동시�
 import { prisma } from "../../config/prisma"; // groups/users/custom_matches 조회·저장
 import { AppError } from "../../lib/AppError"; // 팀 구성/삭제에서 던진 의도된 에러를 디스코드 안내 메시지로 바꾸기 위해 사용
 import { deleteMatch, generateTeams } from "../matches/matches.service"; // [확정] 팀 구성, [모집 취소] 삭제 — 웹과 같은 로직 재사용
-import { EMBED_COLOR, fieldValue, type DiscordEmbed } from "../../lib/discordEmbeds"; // 임베드 디자인(웹후크 알림과 공용)
+import { EMBED_COLOR, fieldValue, type DiscordEmbed } from "../../lib/discordEmbeds"; // 임베드 디자인(웹 알림과 공용)
 import { buildTeamCard } from "./discordMatch.service"; // [확정] 후 팀 카드(승리팀·다시 섞기 버튼 포함)
 import { ephemeral, resolveGroupMember } from "./discordContext"; // 누른 사람 확인(연동 그룹·계정 연결·멤버십) + 본인만 보이는 안내
 import { logger } from "../../lib/logger"; // 인원이 다 찼을 때 자동 팀 구성이 실패한 이유를 남기기 위해 사용
@@ -187,7 +187,7 @@ async function autoConfirmRecruit(matchId: number): Promise<DiscordInteractionRe
     const detail = await generateTeams(
       matchId,
       { participantUserIds: participants.map((p) => p.userId) },
-      { notifyDiscord: false, currentParticipantsOnly: true },
+      { currentParticipantsOnly: true },
     );
     const card = buildTeamCard(detail);
     return { type: 7, data: { embeds: [card.embed], components: card.components } };
@@ -252,7 +252,7 @@ export async function handleRecruitButton(
         const detail = await generateTeams(
           match.id,
           { participantUserIds: match.participants.map((p) => p.userId) },
-          { notifyDiscord: false, currentParticipantsOnly: true },
+          { currentParticipantsOnly: true },
         );
         // 팀 카드에 [레드 승] [블루 승] [다시 섞기] 버튼을 붙여서 결과까지 디스코드에서 입력하게 함
         const card = buildTeamCard(detail);

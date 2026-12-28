@@ -24,9 +24,7 @@ const envSchema = z.object({
   RIOT_PROXY_URL: z.string().url().optional(),
   RIOT_PROXY_SECRET: z.string().optional(),
 
-  // 디스코드 슬래시 명령어(/티어표, /전적, /내전결과) 봇 — 기존 discordWebhookUrl
-  // (그룹장이 등록하는 수신 웹후크, 단방향 알림용)과는 별개로, 이건 디스코드가
-  // 우리 서버로 인터랙션을 보내는 "앱"용 자격증명. 셋 다 없어도 서버는 정상
+  // 디스코드 슬래시 명령어(/티어표, /내전모집 등)와 채널 알림을 맡는 봇의 자격증명. 셋 다 없어도 서버는 정상
   // 기동해야 해서(아직 팀 전체가 봇을 설정 안 했을 수 있음) optional로 둠 —
   // discord.controller.ts가 DISCORD_PUBLIC_KEY 없으면 모든 요청을 401로 거부함.
   DISCORD_BOT_TOKEN: z.string().optional(),
