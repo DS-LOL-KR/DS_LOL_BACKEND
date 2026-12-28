@@ -4,7 +4,7 @@ import { env } from "../../config/env"; // DISCORD_APPLICATION_ID, DISCORD_OAUTH
 import { AppError } from "../../lib/AppError"; // 설정 누락/state 위조·만료를 명확한 에러로 표현하기 위해 사용
 import { listTiers } from "../tiers/tiers.service"; // /티어표
 import { getMatchById } from "../matches/matches.service"; // /내전결과
-import { buildMatchResultEmbed, EMBED_COLOR, fieldValue } from "../../lib/discordEmbeds"; // 임베드 디자인(웹후크 알림과 공용)
+import { buildMatchResultEmbed, EMBED_COLOR, fieldValue } from "../../lib/discordEmbeds"; // 임베드 디자인(웹 알림과 공용)
 import {
   DISCORD_EPHEMERAL_FLAG,
   type DiscordActionRow,

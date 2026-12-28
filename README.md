@@ -24,6 +24,7 @@
 | `/티어표` | 연동된 그룹의 티어표 |
 | `/전적 <닉네임>` | 그룹원의 내전 전적 |
 | `/내전결과` | 끝난 내전 결과를 최근 판부터 넘겨 보기 |
+| `/알림채널` | 내전 알림과 결과 카드를 이 채널로 받기 (그룹장) |
 
 ## 기술 스택
 
@@ -176,7 +177,6 @@ MMR = 라이엇 티어 기준점 + 내전 결과 + 라인전 성과 + 챔프 폭
 | DELETE | `/groups/:id` | 그룹 삭제 (그룹장) |
 | PATCH | `/groups/:id/owner` | 그룹장 위임 (그룹장) |
 | POST | `/groups/:id/invite-code/refresh` | 초대 코드 재발급 (그룹장) |
-| PATCH | `/groups/:id/discord-webhook` | 알림 웹후크 설정 (그룹장) |
 | PATCH | `/groups/:id/discord-guild` | 디스코드 서버 연동 (그룹장) |
 | GET | `/groups/:id/discord-guild/invite-url` | 봇 초대 링크 (그룹장) |
 | DELETE | `/groups/:id/members/me` | 그룹 탈퇴 |

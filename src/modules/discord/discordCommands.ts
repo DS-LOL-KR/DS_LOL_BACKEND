@@ -2,7 +2,7 @@ import axios from "axios"; // 디스코드 API로 슬래시 명령어 목록을 
 import { env } from "../../config/env"; // DISCORD_BOT_TOKEN, DISCORD_APPLICATION_ID, DISCORD_TEST_GUILD_ID
 import { logger } from "../../lib/logger"; // 서버 시작 시 등록 결과/실패를 남기기 위해 사용
 
-// 디스코드 슬래시 명령어 목록(/티어표, /전적, /내전결과, /내전모집). 명령어 목록은 우리
+// 디스코드 슬래시 명령어 목록(/티어표, /전적, /내전결과, /내전모집, /알림채널). 명령어 목록은 우리
 // 서버가 아니라 디스코드 쪽에 저장돼서, 코드에 명령어를 추가해도 디스코드에 따로 등록해야
 // 입력창에 보임. 예전엔 scripts/registerDiscordCommands.ts를 손으로 한 번씩 돌려야
 // 했는데, 배포할 때 깜빡하면 새 명령어가 안 보여서 서버 시작 시 자동으로 맞추도록
@@ -64,6 +64,10 @@ export const DISCORD_COMMANDS: DiscordCommandDefinition[] = [
         max_value: 10,
       },
     ],
+  },
+  {
+    name: "알림채널",
+    description: "내전 알림과 결과 카드를 지금 이 채널로 받아요 (그룹장만)",
   },
 ];
 

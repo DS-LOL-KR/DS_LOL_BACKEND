@@ -8,7 +8,6 @@ import {
   joinGroupSchema,
   transferOwnerSchema,
   updateDiscordGuildSchema,
-  updateDiscordWebhookSchema,
 } from "./groups.schema"; // 각 라우트의 요청 바디 검증용 스키마
 // /groups/:id/tiers*, /groups/:id/matches*는 명세서상 각각 "티어", "내전" 카테고리라
 // 로직은 tiers, matches 모듈에 두고 라우팅만 groupId 하위에 합침 (mergeParams 필요).
@@ -35,13 +34,6 @@ groupsRouter.post(
   authMiddleware,
   requireGroupOwner,
   groupsController.refreshInviteCode,
-);
-groupsRouter.patch(
-  "/:id/discord-webhook",
-  authMiddleware,
-  requireGroupOwner,
-  validate(updateDiscordWebhookSchema),
-  groupsController.updateDiscordWebhook,
 );
 groupsRouter.patch(
   "/:id/discord-guild",

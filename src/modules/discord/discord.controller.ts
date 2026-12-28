@@ -13,6 +13,7 @@ import {
 } from "./discord.service";
 import { DEFAULT_RECRUIT_SIZE, handleRecruitButton, startRecruit } from "./discordRecruit.service"; // /내전모집 + 모집 버튼
 import { handleMatchButton, handleRateInteraction, parseRateCustomId } from "./discordMatch.service"; // 팀·결과 카드 버튼 + 매너 평가
+import { setNotifyChannel } from "./discordNotifyChannel"; // /알림채널
 import { respondWithinDeadline } from "./discordDeferred"; // 3초 제한 안전장치(늦으면 미뤘다가 전달)
 import { refreshCardSoon, trackCard } from "./discordCardSync"; // 응답이 내전 카드면 메시지 위치 기록(웹에서 바뀌면 봇이 고침)
 import {
@@ -116,6 +117,8 @@ async function routeInteraction(body: DiscordInteraction): Promise<DiscordIntera
       const size = getNumberOptionValue(body.data, "인원") ?? DEFAULT_RECRUIT_SIZE;
       return startRecruit(guildId, discordUserId, size);
     }
+
+    if (commandName === "알림채널" && guildId && discordUserId) return setNotifyChannel(guildId, discordUserId, body);
 
     // 결과는 임베드, "서버 안에서만 돼요" 같은 안내는 누른 사람에게만 보이는 짧은 글
     const onlyYou = (content: string): DiscordMessageData => ({ content, flags: DISCORD_EPHEMERAL_FLAG });

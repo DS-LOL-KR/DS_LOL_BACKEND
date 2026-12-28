@@ -4,9 +4,6 @@ import { AppError } from "../../lib/AppError"; // 400/403/404/409 등 의도된 
 import { balanceTeams, LANES, type TeamBalancerParticipant } from "../../lib/teamBalancer"; // 실제 팀 배정 알고리즘
 import { lineMmr, loadGroupRatings, type GroupRating } from "./groupRatings"; // 그룹별 MMR·라인 MMR(참가자 전원을 한 번에 조회)
 import { recomputeMmrForUsers } from "../game-accounts/game-accounts.service"; // 바뀐 내전/평가 기록으로 매너·MMR·라인 MMR 재계산
-import { sendDiscordNotification } from "../../lib/discord"; // 팀 구성/내전 종료를 그룹 디스코드 채널에 알리기 위해 사용
-import { buildMatchResultEmbed, buildTeamsEmbed, type DiscordEmbed } from "../../lib/discordEmbeds"; // 알림 임베드 디자인(봇 답장과 공용)
-import { logger } from "../../lib/logger"; // 디스코드 알림 실패를 서버를 죽이지 않고 로그로만 남기기 위해 사용
 // 아래 각 요청의 바디 형태를 명시하기 위해 사용 (평가 생성 / 내전 생성 / 내전 종료 /
 // 팀 자동 구성 / 팀 수동 조정)
 import type {
@@ -30,28 +27,6 @@ async function findGroupOrThrow(groupId: number) {
     throw new AppError(404, "그룹을 찾을 수 없습니다.");
   }
   return group;
-}
-
-// 그룹장이 PATCH /groups/:id/discord-webhook로 등록해둔 채널에 팀 구성/내전 종료를
-// 알림(2026-09-12 도입) — 등록 안 해뒀으면 조용히 아무 것도 안 함. 호출부에서
-// await 없이(void) 불러서, 디스코드가 느리거나 안 되는 것 때문에 실제 응답이
-// 늦어지지 않게 함 — sendDiscordNotification 자체도 내부에서 실패를 삼킴.
-// 호출부가 void로 부르기 때문에 여기서 던지면 unhandled rejection이 돼서 Node가 프로세스를
-// 종료함 — 웹후크 URL 조회(DB)까지 통째로 감싸서 알림 실패가 서버를 못 죽이게 함(2026-12-14).
-export async function notifyGroupDiscord(groupId: number, embed: DiscordEmbed): Promise<void> {
-  try {
-    const group = await prisma.group.findUnique({
-      where: { id: groupId },
-      select: { discordWebhookUrl: true },
-    });
-    if (!group?.discordWebhookUrl) return;
-    await sendDiscordNotification(group.discordWebhookUrl, embed);
-  } catch (err) {
-    logger.error("Discord group notification failed", {
-      groupId,
-      message: err instanceof Error ? err.message : String(err),
-    });
-  }
 }
 
 // 팀 구성/수정 전에 내전 행을 잠그고(FOR UPDATE) 상태를 다시 확인함. finishMatch의 선점
@@ -314,15 +289,13 @@ async function buildMatchDetail(match: Awaited<ReturnType<typeof findMatchOrThro
 // API 명세서: POST /matches/:id/teams/generate
 // FINISHED된 내전은 재구성 불가. WAITING/MATCHED 상태면 (재추첨 포함) 허용 —
 // 기존 참가자 배정을 지우고 새로 계산해서 덮어씀.
-// options.notifyDiscord: 디스코드 /내전모집의 [확정]으로 호출될 때는 모집 메시지
-// 자체가 팀 결과로 바뀌어서, 같은 채널에 웹후크 알림까지 가면 중복이라 끔.
 // options.currentParticipantsOnly: 디스코드 버튼은 "지금 참가자"로 팀을 짜는 것이라, 명단을 읽은 뒤
 // 팀을 저장하기 전에 누가 나가거나 들어왔으면 409. 예전엔 [나가기]와 [확정]이 겹치면 나간 사람이
 // 팀에 들어갔음(2026-12-22).
 export async function generateTeams(
   matchId: number,
   input: GenerateTeamsInput,
-  options: { notifyDiscord?: boolean; currentParticipantsOnly?: boolean } = {},
+  options: { currentParticipantsOnly?: boolean } = {},
 ) {
   const match = await findMatchOrThrow(matchId);
   if (match.status === "FINISHED") {
@@ -357,13 +330,7 @@ export async function generateTeams(
     await tx.customMatch.update({ where: { id: matchId }, data: { status: "MATCHED" } });
   });
 
-  const detail = await buildMatchDetail(await findMatchOrThrow(matchId));
-
-  if (options.notifyDiscord !== false) {
-    void notifyGroupDiscord(match.groupId, buildTeamsEmbed(detail.id, detail.participants, detail.teamAnalysis));
-  }
-
-  return detail;
+  return buildMatchDetail(await findMatchOrThrow(matchId));
 }
 
 // 기능명세서: "팀 구성 재추첨/수동 조정" — "팀이 맘에 안 들면 변경 가능"
@@ -416,13 +383,7 @@ function calculateMmrChange(ownTeamAvgMmr: number, opponentTeamAvgMmr: number, w
 // API 명세서: POST /matches/:id/finish
 // status를 FINISHED로, winning_team을 기록. 이 시점에 참가자별 mmr 변동을 계산해서
 // custom_match_participants.mmr_change와 user_game_stats.internal_mmr에 반영함.
-// options.notifyDiscord: 디스코드 팀 카드의 [승리팀] 버튼으로 호출될 때는 그 카드 자체가
-// 결과로 바뀌어서, 같은 채널에 웹후크 알림까지 가면 중복이라 끔.
-export async function finishMatch(
-  matchId: number,
-  input: FinishMatchInput,
-  options: { notifyDiscord?: boolean } = {},
-) {
+export async function finishMatch(matchId: number, input: FinishMatchInput) {
   const match = await findMatchOrThrow(matchId);
   if (match.status !== "MATCHED") {
     throw new AppError(409, "팀이 구성된(MATCHED) 내전만 종료할 수 있습니다.");
@@ -487,16 +448,7 @@ export async function finishMatch(
     await recomputeMmrForUsers(participants.map((p) => p.userId), match.gameId, tx);
   }, { timeout: MATCH_MMR_TX_TIMEOUT_MS });
 
-  const detail = await buildMatchDetail(await findMatchOrThrow(matchId));
-
-  if (options.notifyDiscord !== false) {
-    void notifyGroupDiscord(
-      match.groupId,
-      buildMatchResultEmbed(detail.id, input.winningTeam, detail.participants, new Date()),
-    );
-  }
-
-  return detail;
+  return buildMatchDetail(await findMatchOrThrow(matchId));
 }
 
 // API 명세서: POST /matches/:id/duplicate-teams ("이 팀 그대로 다음 판 만들기")

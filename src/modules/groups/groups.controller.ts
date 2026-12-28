@@ -29,7 +29,7 @@ export async function getGroup(req: Request, res: Response, next: NextFunction):
     const id = parseId(req.params.id, next);
     if (id === null) return;
 
-    const group = await groupsService.getGroupById(id, req.user!.id);
+    const group = await groupsService.getGroupById(id);
     res.status(200).json({ group });
   } catch (err) {
     next(err);
@@ -56,19 +56,6 @@ export async function transferOwner(req: Request, res: Response, next: NextFunct
     if (id === null) return;
 
     const group = await groupsService.transferOwner(id, req.body);
-    res.status(200).json({ group });
-  } catch (err) {
-    next(err);
-  }
-}
-
-// PATCH /groups/:id/discord-webhook
-export async function updateDiscordWebhook(req: Request, res: Response, next: NextFunction): Promise<void> {
-  try {
-    const id = parseId(req.params.id, next);
-    if (id === null) return;
-
-    const group = await groupsService.updateDiscordWebhook(id, req.body);
     res.status(200).json({ group });
   } catch (err) {
     next(err);

@@ -38,18 +38,8 @@ export const transferOwnerSchema = z.object({
 
 export type TransferOwnerInput = z.infer<typeof transferOwnerSchema>;
 
-// API 명세서: PATCH /groups/:id/discord-webhook
-// null을 보내면 알림 끄기(연동 해제). 빈 문자열은 굳이 허용 안 함 — 끄고 싶으면
-// null로 명확하게 보내게 함.
-export const updateDiscordWebhookSchema = z.object({
-  webhookUrl: z.string().url().startsWith("https://discord.com/api/webhooks/").nullable(),
-});
-
-export type UpdateDiscordWebhookInput = z.infer<typeof updateDiscordWebhookSchema>;
-
 // API 명세서: PATCH /groups/:id/discord-guild
-// discordWebhookUrl(우리가 알림을 보내는 채널)과 반대 방향 연동 — 디스코드
-// 슬래시 명령어(/티어표 등)가 "이 명령어를 어느 그룹에서 보낸 건지" 찾는 데 씀.
+// 디스코드 슬래시 명령어(/티어표 등)가 "이 명령어를 어느 그룹에서 보낸 건지" 찾는 데 씀.
 // null을 보내면 연동 해제.
 export const updateDiscordGuildSchema = z.object({
   guildId: z.string().regex(/^\d{17,20}$/, "디스코드 서버 ID는 숫자 17~20자리입니다.").nullable(), // 디스코드 snowflake
