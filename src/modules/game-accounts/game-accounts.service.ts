@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client"; // 유니크 제약 위반(P2002) 같은 DB 에러 종류를 구분하기 위해 사용
 import { prisma } from "../../config/prisma"; // game_accounts, games, user_game_stats 등 테이블 접근
 import { AppError } from "../../lib/AppError"; // 404/403/409 등 의도된 에러를 명확하게 표현하기 위해 사용
+import { isAdminEmail } from "../../middlewares/admin.middleware"; // 서비스 관리자는 남의 전적도 조회 가능
 import {
   fetchChampionMasteriesByPuuid,
   fetchLeagueEntriesByPuuid,
@@ -120,6 +121,16 @@ async function findAccessibleGameAccountOrThrow(requesterId: number, gameAccount
   }
 
   return account;
+}
+
+type Viewer = { id: number; email: string };
+
+// 조회 전용 — 서비스 관리자는 같은 그룹이 아니어도 볼 수 있음(2026-12-30). 관리자 화면에서 가입자
+// 프로필로 들어가면 MMR·전적이 전부 403으로 비어 보였음. 갱신/동기화는 라이엇 API를 쓰고 남의
+// 데이터를 바꾸는 동작이라 관리자에게도 안 열고 위 기준을 그대로 씀.
+async function assertCanViewGameAccount(viewer: Viewer, gameAccountId: number): Promise<void> {
+  if (isAdminEmail(viewer.email)) await findGameAccountOrThrow(gameAccountId);
+  else await findAccessibleGameAccountOrThrow(viewer.id, gameAccountId);
 }
 
 // 전적 갱신(performRefresh)/매치 동기화는 League-V4·Summoner-V4·Champion-Mastery-V4·
@@ -719,8 +730,8 @@ async function recomputePositionStats(
 }
 
 // API 명세서: GET /game-accounts/:id/match-history
-export async function listMatchHistory(requesterId: number, gameAccountId: number, query: ListMatchHistoryQuery) {
-  await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
+export async function listMatchHistory(viewer: Viewer, gameAccountId: number, query: ListMatchHistoryQuery) {
+  await assertCanViewGameAccount(viewer, gameAccountId);
 
   const participants = await prisma.matchHistoryParticipant.findMany({
     where: { gameAccountId, position: query.position },
@@ -751,8 +762,8 @@ export async function listMatchHistory(requesterId: number, gameAccountId: numbe
 }
 
 // API 명세서: GET /game-accounts/:id/champion-masteries
-export async function listChampionMasteries(requesterId: number, gameAccountId: number, limit: number) {
-  await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
+export async function listChampionMasteries(viewer: Viewer, gameAccountId: number, limit: number) {
+  await assertCanViewGameAccount(viewer, gameAccountId);
 
   const masteries = await prisma.championMastery.findMany({
     where: { gameAccountId },
@@ -771,8 +782,8 @@ export async function listChampionMasteries(requesterId: number, gameAccountId: 
 // 새 테이블 없이, 이미 동기화해둔 match_history_participants를 championId로
 // 그때그때 묶어서 계산함 — 그래서 이 값은 "평생 전적"이 아니라 "지금까지
 // match-history/sync로 동기화해둔 매치 범위 안에서"의 챔피언별 승률.
-export async function getChampionStats(requesterId: number, gameAccountId: number) {
-  await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
+export async function getChampionStats(viewer: Viewer, gameAccountId: number) {
+  await assertCanViewGameAccount(viewer, gameAccountId);
 
   const participants = await prisma.matchHistoryParticipant.findMany({
     where: { gameAccountId, match: COUNTED_MATCH },
@@ -802,8 +813,8 @@ export async function getChampionStats(requesterId: number, gameAccountId: numbe
 }
 
 // API 명세서: GET /game-accounts/:id/stats
-export async function getGameAccountStats(requesterId: number, gameAccountId: number) {
-  await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
+export async function getGameAccountStats(viewer: Viewer, gameAccountId: number) {
+  await assertCanViewGameAccount(viewer, gameAccountId);
 
   const [stats, positionStats] = await Promise.all([
     prisma.userGameStat.findUnique({ where: { gameAccountId } }),
