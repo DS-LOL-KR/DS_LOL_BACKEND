@@ -2,15 +2,19 @@ import type { Request, Response, NextFunction } from "express"; // Express 컨�
 import * as usersService from "./users.service"; // 실제 프로필 조회/수정 로직은 서비스 계층에 위임
 import { deleteAccount } from "./accountDeletion.service"; // 회원 탈퇴
 import { clearAuthCookie } from "../auth/auth.controller"; // 탈퇴하면 이 브라우저의 로그인 쿠키도 지움
+import { isAdminEmail } from "../../middlewares/admin.middleware"; // 프론트가 관리자 메뉴를 보여줄지 정할 때 씀
 import { AppError } from "../../lib/AppError"; // :id가 숫자가 아닐 때 400으로 명확하게 막기 위해 사용
 import { parseId } from "../../lib/ids"; // URL의 :id 검사
 import { linkDiscordAccount, unlinkDiscordAccount } from "../discord/discordLink.service"; // 디스코드 계정 연결/해제
+
+// 내 정보 응답은 전부 이걸 거침 — 프로필을 고친 응답에서 isAdmin이 빠지면 프론트의 관리자 메뉴가 사라짐
+const toMe = <T extends { email: string }>(user: T) => ({ ...user, isAdmin: isAdminEmail(user.email) });
 
 // GET /users/me
 export async function getMe(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const user = await usersService.getMe(req.user!.id);
-    res.status(200).json({ user });
+    res.status(200).json({ user: toMe(user) });
   } catch (err) {
     next(err);
   }
@@ -33,7 +37,7 @@ export async function getUser(req: Request, res: Response, next: NextFunction): 
 export async function updateMe(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const user = await usersService.updateMe(req.user!.id, req.body);
-    res.status(200).json({ user });
+    res.status(200).json({ user: toMe(user) });
   } catch (err) {
     next(err);
   }
@@ -62,7 +66,7 @@ export async function updateProfileImage(req: Request, res: Response, next: Next
     }
 
     const user = await usersService.updateProfileImage(req.user!.id, req.file);
-    res.status(200).json({ user });
+    res.status(200).json({ user: toMe(user) });
   } catch (err) {
     next(err);
   }
@@ -72,7 +76,7 @@ export async function updateProfileImage(req: Request, res: Response, next: Next
 export async function linkDiscord(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const user = await linkDiscordAccount(req.user!.id, req.body.token);
-    res.status(200).json({ user });
+    res.status(200).json({ user: toMe(user) });
   } catch (err) {
     next(err);
   }
@@ -82,7 +86,7 @@ export async function linkDiscord(req: Request, res: Response, next: NextFunctio
 export async function unlinkDiscord(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const user = await unlinkDiscordAccount(req.user!.id);
-    res.status(200).json({ user });
+    res.status(200).json({ user: toMe(user) });
   } catch (err) {
     next(err);
   }

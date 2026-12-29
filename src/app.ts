@@ -19,6 +19,7 @@ import { usersRouter } from "./modules/users/users.routes"; // API 명세서 "�
 import { gameAccountsRouter, gamesRouter } from "./modules/game-accounts/game-accounts.routes"; // API 명세서 "게임 계정 / 전적"
 import { groupsRouter } from "./modules/groups/groups.routes"; // API 명세서 "그룹" + tiers/matches 하위 라우트 포함
 import { matchesRouter } from "./modules/matches/matches.routes"; // API 명세서 "내전"
+import { adminRouter } from "./modules/admin/admin.routes"; // 서비스 관리자 전용
 import { discordRouter } from "./modules/discord/discord.routes"; // 디스코드 슬래시 명령어(/티어표 등) — 인증 없이 서명으로만 검증
 
 export function createApp(): Application {
@@ -81,6 +82,7 @@ export function createApp(): Application {
   app.use("/api/games", gamesRouter);
   app.use("/api/groups", groupsRouter); // /:id/tiers, /:id/matches 하위 라우트 포함
   app.use("/api/matches", matchesRouter);
+  app.use("/api/admin", adminRouter);
   // 디스코드가 직접 호출하는 엔드포인트라 authMiddleware를 안 씀 — 대신 컨트롤러
   // 안에서 Ed25519 서명을 검증함(디스코드 공식 요구사항).
   app.use("/api/discord", discordRouter);

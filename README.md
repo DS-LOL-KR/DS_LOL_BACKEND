@@ -70,6 +70,7 @@ npm run dev                   # http://localhost:4000
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | ✅ | 구글 로그인. 리디렉션 URI는 구글 콘솔에 등록한 값과 같아야 함 |
 | `RIOT_API_KEY` | ✅ | [라이엇 개발자 포털](https://developer.riotgames.com)에서 발급. 개발용 키는 24시간마다 만료 |
 | `CORS_ORIGIN` | | 프론트엔드 주소. 기본값 `http://localhost:5173` |
+| `ADMIN_EMAILS` | | 서비스 관리자의 구글 계정 이메일. 여러 명이면 쉼표로 구분 |
 | `DISCORD_*` | | 디스코드 봇. 비워 두면 봇 기능만 꺼짐 |
 | `AWS_*` | | 프로필 이미지를 S3에 저장할 때. 비워 두면 로컬 디스크에 저장 |
 
@@ -145,7 +146,7 @@ MMR = 라이엇 티어 기준점 + 내전 결과 + 라인전 성과 + 챔프 폭
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET, PATCH | `/users/me` | 내 프로필 조회, 수정 |
+| GET, PATCH | `/users/me` | 내 프로필 조회, 수정 (`isAdmin`: 서비스 관리자인지) |
 | DELETE | `/users/me` | 회원 탈퇴. 개인정보와 전적을 지우고, 끝난 내전에는 "탈퇴한 사용자"로 남음 (그룹장은 위임 먼저) |
 | GET | `/users/:id` | 다른 사람 프로필 |
 | POST | `/users/me/profile-image` | 프로필 사진 업로드 (jpg, png, webp / 5MB) |
@@ -184,6 +185,14 @@ MMR = 라이엇 티어 기준점 + 내전 결과 + 라인전 성과 + 챔프 폭
 | GET | `/groups/:id/tiers` | 티어표 (`position`) |
 | POST | `/groups/:id/tiers/refresh` | 그룹원 전적 한 번에 갱신 |
 | POST | `/groups/:id/tiers/recalculate` | 티어표 다시 만들기 (그룹장) |
+
+**관리자**
+
+`ADMIN_EMAILS`에 적힌 계정만 쓸 수 있습니다. 그룹장과는 별개 권한입니다.
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| GET | `/admin/users` | 최근 가입한 순서의 가입자 목록 (`limit`, `before`) |
 
 **내전**
 

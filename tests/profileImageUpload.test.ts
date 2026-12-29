@@ -7,6 +7,7 @@ import { detectImageType } from "../src/lib/imageType"; // 매직 넘버 판별 
 vi.mock("../src/modules/users/users.service", async (orig) => ({
   ...(await orig<typeof import("../src/modules/users/users.service")>()),
   updateProfileImage: vi.fn(async (_userId: number, file: Express.Multer.File) => ({
+    email: "a@b.c",
     detected: file.detectedImageType,
   })),
 }));
