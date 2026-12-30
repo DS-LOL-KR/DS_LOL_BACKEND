@@ -22,7 +22,7 @@ import {
   championPoolAdjustment,
   summarizePositionGames,
   type PositionGameRecord,
-  performanceScoreToMmrDelta,
+  recentPerformanceMmr,
   preferSoloRanked,
   SOLO_RANKED_QUEUE,
   CURRENT_MMR_VERSION,
@@ -205,9 +205,8 @@ async function rebuildInternalMmr(
     officialTier,
     mannerScore,
     customMatchMmrChangeSum: customMatchSum._sum.mmrChange ?? 0,
-    performanceMmrDeltaSum: preferSoloRanked(riotMatches, (m) => m.match.queueType).reduce(
-      (sum, m) => sum + performanceScoreToMmrDelta(m.performanceScore ?? 0),
-      0,
+    performanceMmrDeltaSum: recentPerformanceMmr(
+      riotMatches.map((m) => ({ performanceScore: m.performanceScore, queueType: m.match.queueType })),
     ),
     // 챔프 폭은 일반 게임에서 쓴 챔프도 "쓸 줄 아는 챔프"라 큐를 가리지 않음
     championPoolAdjustment: championPoolAdjustment(
