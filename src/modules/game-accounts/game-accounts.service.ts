@@ -168,7 +168,7 @@ export async function purgeGameAccounts(tx: Prisma.TransactionClient, gameAccoun
 }
 
 // 실제 갱신 로직 (소유권 체크 없이) — API 경로(refreshGameAccountStats)와
-// 그룹 전체 갱신(refreshGroupGameAccounts) 양쪽에서 공유해서 씀.
+// 그룹 전체 갱신(refreshGroupGameAccounts), 밤 12시 자동 갱신(jobs/nightlyMatchSync.ts)이 공유해서 씀.
 // 솔로랭크 티어(League-V4) + 소환사 레벨/아이콘(Summoner-V4) + 챔피언 숙련도
 // (Champion-Mastery-V4)까지 한 번에 갱신. user_position_stats(라인별 전적)는 여기서
 // 안 건드림 — 그건 match-history/sync 쪽에서 실제 매치 기록을 기반으로 계산함
@@ -279,7 +279,7 @@ export async function recomputeMmrForUsers(
 
 const MMR_TX_TIMEOUT_MS = 20_000;
 
-async function performRefresh(gameAccount: { id: number; puuid: string }) {
+export async function performRefresh(gameAccount: { id: number; puuid: string }) {
   const gameAccountId = gameAccount.id;
 
   const [entries, summoner, masteries] = await Promise.all([

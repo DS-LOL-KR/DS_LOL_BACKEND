@@ -4,6 +4,7 @@ import { env } from "./config/env"; // 실행에 필요한 PORT, NODE_ENV 등 �
 import { prisma } from "./config/prisma"; // 종료할 때 DB 연결을 닫기 위해 사용
 import { backfillOutdatedMmr } from "./modules/game-accounts/game-accounts.service"; // MMR 공식이 바뀌었으면 예전 버전 계정을 DB 기록으로 다시 계산
 import { syncDiscordCommandsOnStartup } from "./modules/discord/discordCommands"; // 디스코드 슬래시 명령어 목록을 코드와 자동으로 맞춤
+import { scheduleNightlyMatchSync } from "./jobs/nightlyMatchSync"; // 매일 밤 12시 새 전적 자동 불러오기
 import { logger } from "./lib/logger"; // 시작/종료와 놓친 비동기 에러(unhandled rejection)를 남기기 위해 사용
 
 // await 없이(void) 부른 비동기 작업이 실패하면 Node 15+는 기본으로 프로세스를 종료함 —
@@ -64,6 +65,8 @@ async function start(): Promise<void> {
   });
 
   void syncDiscordCommandsOnStartup();
+  // 운영에서만 — 개발 서버까지 돌면 같은 라이엇 키 한도를 두 배로 씀
+  if (env.NODE_ENV === "production") scheduleNightlyMatchSync();
 }
 
 void start();
