@@ -105,6 +105,13 @@ export async function fetchRiotAccountByRiotId(gameName: string, tagLine: string
   return data;
 }
 
+// Account-V1: puuid로 지금 쓰는 라이엇ID(닉네임#태그)를 조회 — 닉네임을 바꿔도 puuid는 그대로임
+export async function fetchRiotAccountByPuuid(puuid: string): Promise<RiotAccount> {
+  const url = `https://${regionalRouting}.api.riotgames.com/riot/account/v1/accounts/by-puuid/${puuid}`;
+  const { data } = await riotHttp.get<RiotAccount>(url);
+  return data;
+}
+
 export interface RiotLeagueEntry {
   queueType: string; // 예: "RANKED_SOLO_5x5", "RANKED_FLEX_SR"
   tier: string; // 예: "GOLD"

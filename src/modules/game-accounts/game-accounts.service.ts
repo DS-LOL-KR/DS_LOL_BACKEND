@@ -7,6 +7,7 @@ import {
   fetchLeagueEntriesByPuuid,
   fetchMatchById,
   fetchMatchIdsByPuuid,
+  fetchRiotAccountByPuuid,
   fetchRiotAccountByRiotId,
   fetchSummonerByPuuid,
   resolveQueueType,
@@ -324,6 +325,25 @@ async function performRefresh(gameAccount: { id: number; puuid: string }) {
   return result.stats;
 }
 
+// 라이엇에서 닉네임을 바꿨으면 저장된 값도 바꿈 — 예전엔 연동할 때 한 번만 저장해서 계속 옛 닉네임이
+// 보였음(2026-12-30). 표시용 값이라 실패해도 티어·MMR 갱신은 그대로 진행하고 로그만 남김.
+// 그룹 전체 갱신에는 안 넣음 — 계정마다 호출이 1건 늘어 2분당 100건 한도에 걸리기 쉬워짐.
+async function refreshGameNickname(account: { id: number; puuid: string; gameNickname: string }): Promise<void> {
+  try {
+    const { gameName, tagLine } = await fetchRiotAccountByPuuid(account.puuid);
+    if (!gameName || !tagLine) return;
+    const gameNickname = `${gameName}#${tagLine}`;
+    if (gameNickname === account.gameNickname) return;
+    // updateMany — 그 사이 연동이 해제됐어도 에러 없이 넘어감
+    await prisma.gameAccount.updateMany({ where: { id: account.id }, data: { gameNickname } });
+  } catch (err) {
+    logger.warn("Riot nickname refresh failed", {
+      gameAccountId: account.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 // 기능명세서: "전적 자동 갱신" — "사용자가 직접 갱신할 수 있게 버튼 하나 만들 계획"
 // API 명세서: POST /game-accounts/:id/refresh (수동 버튼 쪽)
 // 본인 계정이 아니어도 같은 그룹 멤버면 호출 가능 — 다른 사람 프로필에서도
@@ -332,7 +352,10 @@ export async function refreshGameAccountStats(requesterId: number, gameAccountId
   const account = await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
   assertLolAccount(account);
   if (claimManualRiotCall("refresh", gameAccountId)) {
-    return releaseClaimOnFailure("refresh", gameAccountId, () => performRefresh(account));
+    return releaseClaimOnFailure("refresh", gameAccountId, async () => {
+      const [stats] = await Promise.all([performRefresh(account), refreshGameNickname(account)]);
+      return stats;
+    });
   }
   // 쿨다운 중이면 라이엇을 안 부르고 마지막으로 받아둔 값을 그대로 돌려줌
   return prisma.userGameStat.findUnique({ where: { gameAccountId } });
