@@ -44,7 +44,18 @@ export function officialTierToScore(officialTier: string | null): number {
 // 계정 전체 internal_mmr 공식은 그대로이고, backfill은 새 컬럼을 채우려고 돌림.
 // v7(2026-12-22): 챔프 폭 보정(championPoolAdjustment) — 원챔은 낮추고 여러 챔프를 쓰는 사람은 높임.
 // v8(2026-12-22): 다시하기로 끝난 판(MIN_COUNTED_GAME_SECONDS 미만)을 승패·퍼포먼스·챔프 폭에서 제외.
-export const CURRENT_MMR_VERSION = 8;
+// v9(2026-12-31): 전체 MMR의 퍼포먼스도 솔로랭크 우선(preferSoloRanked) — 라인 MMR만 그렇게 하고 있었고,
+// 전체 MMR에는 일반·자유랭크·봇전까지 똑같은 비중으로 더해져서 일반 게임을 많이 한 사람이 크게 올라갔음.
+export const CURRENT_MMR_VERSION = 9;
+
+export const SOLO_RANKED_QUEUE = "RANKED_SOLO_5x5";
+
+// 솔로랭크 판이 하나라도 있으면 솔로랭크만, 없으면 전부 — "최대한 랭크 기준으로, 없으면 일반전으로".
+// 전체 MMR(퍼포먼스)과 라인 MMR(승률·퍼포먼스)이 같은 규칙을 쓰도록 여기 한 곳에 둠.
+export function preferSoloRanked<T>(games: T[], queueTypeOf: (game: T) => string | null): T[] {
+  const soloRanked = games.filter((game) => queueTypeOf(game) === SOLO_RANKED_QUEUE);
+  return soloRanked.length > 0 ? soloRanked : games;
+}
 
 // 이보다 짧은 라이엇 매치는 다시하기로 보고 안 셈. 1~4분 만에 끝난 판도 라이엇은 승/패를 주고, 분당
 // 지표는 거의 0끼리의 비교라 퍼포먼스가 ±50까지 튀었음(운영 데이터 라인전 1,147판 중 27판).
@@ -110,7 +121,7 @@ export interface InternalMmrInputs {
   mannerScore: number;
   // 종료된 내전들의 custom_match_participants.mmr_change 합
   customMatchMmrChangeSum: number;
-  // 동기화된 매치들의 performanceScoreToMmrDelta 합
+  // 동기화된 매치들(솔로랭크 우선 — preferSoloRanked)의 performanceScoreToMmrDelta 합
   performanceMmrDeltaSum: number;
   // championPoolAdjustment 결과
   championPoolAdjustment: number;

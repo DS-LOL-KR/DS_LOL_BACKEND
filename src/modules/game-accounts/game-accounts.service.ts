@@ -23,6 +23,8 @@ import {
   summarizePositionGames,
   type PositionGameRecord,
   performanceScoreToMmrDelta,
+  preferSoloRanked,
+  SOLO_RANKED_QUEUE,
   CURRENT_MMR_VERSION,
   MIN_COUNTED_GAME_SECONDS,
 } from "../../lib/mmr"; // internal_mmr 재합산 공식 + 공식 버전 (matches.service.ts와 공유)
@@ -194,7 +196,7 @@ async function rebuildInternalMmr(
       // 라인이 없는 판(칼바람 등)은 챔프를 직접 고르지 않으니 제외. 그런 판은 라인전 상대가
       // 없어서 performanceScore도 항상 null — 퍼포먼스 합에는 영향 없음.
       where: { gameAccountId: gameAccount.id, position: { not: null }, match: COUNTED_MATCH },
-      select: { performanceScore: true, championId: true },
+      select: { performanceScore: true, championId: true, match: { select: { queueType: true } } },
       orderBy: { match: { playedAt: "desc" } },
     }),
   ]);
@@ -203,10 +205,11 @@ async function rebuildInternalMmr(
     officialTier,
     mannerScore,
     customMatchMmrChangeSum: customMatchSum._sum.mmrChange ?? 0,
-    performanceMmrDeltaSum: riotMatches.reduce(
+    performanceMmrDeltaSum: preferSoloRanked(riotMatches, (m) => m.match.queueType).reduce(
       (sum, m) => sum + performanceScoreToMmrDelta(m.performanceScore ?? 0),
       0,
     ),
+    // 챔프 폭은 일반 게임에서 쓴 챔프도 "쓸 줄 아는 챔프"라 큐를 가리지 않음
     championPoolAdjustment: championPoolAdjustment(
       riotMatches.slice(0, CHAMPION_POOL_RECENT_GAMES).map((m) => m.championId),
     ),
@@ -285,7 +288,7 @@ async function performRefresh(gameAccount: { id: number; puuid: string }) {
     fetchChampionMasteriesByPuuid(gameAccount.puuid),
   ]);
 
-  const soloQueue = entries.find((entry) => entry.queueType === "RANKED_SOLO_5x5");
+  const soloQueue = entries.find((entry) => entry.queueType === SOLO_RANKED_QUEUE);
   const officialTier = soloQueue ? `${soloQueue.tier} ${soloQueue.rank}` : null;
   // 티어 말고도 기록이 바뀌었을 수 있어서 매번 MMR까지 다시 계산 — 기록 재합산이라 몇 번 해도 같은 값
   const result = await prisma.$transaction(
@@ -728,8 +731,7 @@ async function recomputePositionStats(
   const rows: Prisma.UserPositionStatCreateManyInput[] = [];
   for (const position of positions) {
     const allRiotGames = riotByPosition.get(position) ?? [];
-    const rankedGames = allRiotGames.filter((p) => p.match.queueType === "RANKED_SOLO_5x5");
-    const riotGames = rankedGames.length > 0 ? rankedGames : allRiotGames;
+    const riotGames = preferSoloRanked(allRiotGames, (p) => p.match.queueType);
 
     const riotRecords = riotGames.map((p) => ({ win: p.win, performanceScore: p.performanceScore }));
     const { gamesPlayed, winRate, avgPerformanceScore } = summarizePositionGames([
