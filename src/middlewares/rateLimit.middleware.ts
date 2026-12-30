@@ -43,5 +43,8 @@ export function createRateLimiters() {
     }),
     // 프로필 사진 업로드
     upload: limiter(10 * 60_000, 10, "사진을 너무 자주 올렸어요. 10분 뒤에 다시 시도해 주세요."),
+    // 올라간 사진 불러오기(/uploads) — /api 밖이라 api 제한에 안 걸려서 따로 둠(횟수도 따로 셈).
+    // 없는 파일 요청도 셈.
+    uploadedFiles: limiter(60_000, 300, "요청이 너무 많아요. 잠시 후 다시 시도해 주세요."),
   };
 }
