@@ -46,7 +46,9 @@ export function officialTierToScore(officialTier: string | null): number {
 // v8(2026-12-22): 다시하기로 끝난 판(MIN_COUNTED_GAME_SECONDS 미만)을 승패·퍼포먼스·챔프 폭에서 제외.
 // v9(2026-12-31): 전체 MMR의 퍼포먼스도 솔로랭크 우선(preferSoloRanked) — 라인 MMR만 그렇게 하고 있었고,
 // 전체 MMR에는 일반·자유랭크·봇전까지 똑같은 비중으로 더해져서 일반 게임을 많이 한 사람이 크게 올라갔음.
-export const CURRENT_MMR_VERSION = 9;
+// v10(2026-12-31): 전체 MMR의 퍼포먼스를 최근 PERFORMANCE_RECENT_GAMES판만 합산 — 저장된 판을 전부 더해서
+// 판수가 많을수록 점수가 끝없이 벌어졌음(솔로랭크 33판에 +123). 매일 밤 자동 갱신이 생겨 더 빨리 쌓임.
+export const CURRENT_MMR_VERSION = 10;
 
 export const SOLO_RANKED_QUEUE = "RANKED_SOLO_5x5";
 
@@ -71,6 +73,9 @@ const MANNER_MMR_PER_POINT = 10;
 // ±20~30)보다는 작게 — 실제 랭크/일반전은 "참고 자료"이고 우리 내전 결과가
 // 더 크게 반영되게 하려는 의도.
 const PERFORMANCE_TO_MMR_FACTOR = 0.2;
+// 전체 MMR에 더하는 퍼포먼스는 최근 이만큼의 판만 — 많이 한 것 자체로는 점수가 안 벌어지고, 예전 성적은
+// 새 판에 밀려나 지금 실력을 따라감. 이보다 적게 했으면 있는 판만 더하니 그만큼 조금만 움직임.
+export const PERFORMANCE_RECENT_GAMES = 30;
 
 // 매치 하나의 performanceScore가 internal_mmr에 반영되는 양.
 export function performanceScoreToMmrDelta(performanceScore: number): number {
@@ -116,12 +121,19 @@ export function championPoolAdjustment(championIds: number[]): number {
   return raw * Math.min(1, championIds.length / CHAMPION_POOL_CONFIDENT_GAMES);
 }
 
+// games는 최근 판부터(playedAt 내림차순) 넘겨야 함.
+export function recentPerformanceMmr(games: { performanceScore: number | null; queueType: string | null }[]): number {
+  return preferSoloRanked(games, (g) => g.queueType)
+    .slice(0, PERFORMANCE_RECENT_GAMES)
+    .reduce((sum, g) => sum + performanceScoreToMmrDelta(g.performanceScore ?? 0), 0);
+}
+
 export interface InternalMmrInputs {
   officialTier: string | null;
   mannerScore: number;
   // 종료된 내전들의 custom_match_participants.mmr_change 합
   customMatchMmrChangeSum: number;
-  // 동기화된 매치들(솔로랭크 우선 — preferSoloRanked)의 performanceScoreToMmrDelta 합
+  // 최근 매치들(솔로랭크 우선, PERFORMANCE_RECENT_GAMES판까지)의 performanceScoreToMmrDelta 합 — recentPerformanceMmr
   performanceMmrDeltaSum: number;
   // championPoolAdjustment 결과
   championPoolAdjustment: number;

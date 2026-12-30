@@ -69,6 +69,15 @@ describe("overall MMR performance", () => {
     expect((await mmrOf(others)) - (await mmrOf(flat))).toBe(6);
   });
 
+  it("adds up only the most recent 30 solo ranked games", async () => {
+    // 최근 30판은 +2씩, 그 전 판은 +10씩 — 예전 판과 그 사이에 낀 일반 게임은 안 더해져야 함
+    const recent = Array.from({ length: 30 }, () => [game("RANKED_SOLO_5x5", 10), game("NORMAL_DRAFT", 50)]).flat();
+    const old = Array.from({ length: 50 }, () => game("RANKED_SOLO_5x5", 50));
+    const flat = [...recent, ...old].map((g) => ({ ...g, performanceScore: 0 }));
+    expect((await mmrOf([...recent, ...old])) - (await mmrOf(flat))).toBe(60);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ orderBy: { match: { playedAt: "desc" } } }));
+  });
+
   it("counts champions from every queue for the champion pool", async () => {
     const solo = Array.from({ length: 15 }, () => game("RANKED_SOLO_5x5", 0, 1));
     const normals = Array.from({ length: 15 }, (_, i) => game("NORMAL_DRAFT", 0, i + 2));
