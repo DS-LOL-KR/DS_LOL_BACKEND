@@ -63,6 +63,7 @@ export function createApp(): Application {
   // 있기 때문(2026-12-04). 이미지 확장자가 아닌 파일은 아예 404.
   app.use(
     "/uploads",
+    limit.uploadedFiles,
     (req: Request, res: Response, next: NextFunction) => {
       if (!/\.(jpe?g|png|webp)$/i.test(req.path)) {
         next(new AppError(404, "Not found"));

@@ -149,7 +149,7 @@ MMR = 라이엇 티어 기준점 + 내전 결과 + 라인전 성과 + 챔프 폭
 | GET, PATCH | `/users/me` | 내 프로필 조회, 수정 (`isAdmin`: 서비스 관리자인지) |
 | DELETE | `/users/me` | 회원 탈퇴. 개인정보와 전적을 지우고, 끝난 내전에는 "탈퇴한 사용자"로 남음 (그룹장은 위임 먼저) |
 | GET | `/users/:id` | 다른 사람 프로필 |
-| POST | `/users/me/profile-image` | 프로필 사진 업로드 (jpg, png, webp / 5MB) |
+| POST | `/users/me/profile-image` | 프로필 사진 업로드 (jpg, png, webp / 5MB, 256px webp로 줄여서 저장) |
 | POST, DELETE | `/users/me/discord` | 디스코드 계정 연결, 해제 |
 | GET | `/users/me/mmr-history` | 내 MMR 변동 (`groupId`, `limit`, `before`) |
 

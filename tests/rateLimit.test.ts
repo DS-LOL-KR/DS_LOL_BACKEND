@@ -55,6 +55,20 @@ describe("rate limit", () => {
     expect((await request(app).post("/api/discord/interactions").send({ type: 1 })).status).toBe(401);
   }, 30_000); // 요청 301번 — 느린 CI 러너에서도 넉넉하게
 
+  it("limits uploaded photos to 300 a minute per user, separately from the API", async () => {
+    env.CLIENT_IP_HEADER = "cf-connecting-ip";
+    const app = serve();
+    const photo = (ip: string) => request(app).get("/uploads/none.webp").set("CF-Connecting-IP", ip);
+    const statuses = await hit(300, () => photo("203.0.113.1"));
+    expect([...new Set(statuses)]).toEqual([404]);
+    const blocked = await photo("203.0.113.1");
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.message).toContain("요청이 너무 많아요");
+    expect((await photo("203.0.113.2")).status).toBe(404); // 다른 사람은 그대로
+    // 사진 제한에 걸려도 API는 그대로 쓸 수 있음
+    expect((await request(app).get("/api/nope").set("CF-Connecting-IP", "203.0.113.1")).status).toBe(404);
+  }, 30_000);
+
   it("leaves health checks alone", async () => {
     const app = serve();
     await hit(301, () => request(app).get("/api/nope"));
