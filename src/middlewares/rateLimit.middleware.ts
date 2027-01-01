@@ -35,8 +35,9 @@ export function createRateLimiters() {
     api: limiter(60_000, 300, "요청이 너무 많아요. 잠시 후 다시 시도해 주세요.", {
       skip: (req) => req.originalUrl.startsWith("/api/discord/interactions"),
     }),
-    // 구글 로그인 시작/콜백, 로그아웃
-    auth: limiter(10 * 60_000, 30, "로그인 시도가 너무 많아요. 10분 뒤에 다시 시도해 주세요."),
+    // 구글 로그인 시작/콜백, 로그아웃. 로그인 한 번이 2번(시작+콜백)으로 세어지고 학교·PC방은 여러 명이
+    // IP 하나를 같이 써서, 30번이면 15명에서 막혔음 → 100번(약 50명)으로 늘림(2027-01-02).
+    auth: limiter(10 * 60_000, 100, "로그인 시도가 너무 많아요. 10분 뒤에 다시 시도해 주세요."),
     // 초대코드 참가 — 틀린 시도만 셈(제대로 들어간 건 안 셈). 15분에 10번 틀리면 막힘.
     groupJoin: limiter(15 * 60_000, 10, "초대코드를 너무 많이 틀렸어요. 15분 뒤에 다시 시도해 주세요.", {
       skipSuccessfulRequests: true,
