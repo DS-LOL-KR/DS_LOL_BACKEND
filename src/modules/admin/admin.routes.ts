@@ -11,4 +11,7 @@ adminRouter.use(authMiddleware, requireAdmin);
 // API 명세서에 없음(2026-12-29) — GET /admin/users?limit=&before=
 adminRouter.get("/users", adminController.listUsers);
 
+// API 명세서에 없음(2027-01-01) — 관리자가 속하지 않은 그룹의 그룹원 보기
+adminRouter.get("/groups/:id", adminController.getGroup);
+
 export default adminRouter;
