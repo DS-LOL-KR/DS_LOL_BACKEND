@@ -30,7 +30,9 @@ export async function getGroup(req: Request, res: Response, next: NextFunction):
     if (id === null) return;
 
     const group = await groupsService.getGroupById(id);
-    res.status(200).json({ group });
+    // 멤버가 아닌데 여기까지 온 건 조회만 하는 서비스 관리자 — 그룹에 들어갈 수 있는 초대 코드는 안 내려줌
+    const isMember = group.members.some((m) => m.userId === req.user!.id);
+    res.status(200).json({ group: isMember ? group : { ...group, inviteCode: null } });
   } catch (err) {
     next(err);
   }
