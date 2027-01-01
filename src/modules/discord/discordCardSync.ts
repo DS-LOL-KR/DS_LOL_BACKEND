@@ -131,7 +131,7 @@ export async function getMatchCardRef(matchId: number): Promise<DiscordMessageRe
     : undefined;
 }
 
-// 그룹의 알림 채널(/알림채널로 지정)에 봇이 메시지를 올림. 채널을 안 정했으면 조용히 아무것도 안 함.
+// 그룹의 알림 채널(/알림채널로 지정하거나 봇을 처음 쓴 채널)에 봇이 메시지를 올림. 채널이 없으면 조용히 아무것도 안 함.
 async function postToGroup(groupId: number, message: DiscordMessageData): Promise<DiscordMessageRef | undefined> {
   const group = await prisma.group.findUnique({ where: { id: groupId }, select: { discordChannelId: true } });
   if (!group?.discordChannelId) return undefined;

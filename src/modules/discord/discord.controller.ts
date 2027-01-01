@@ -13,7 +13,7 @@ import {
 } from "./discord.service";
 import { DEFAULT_RECRUIT_SIZE, handleRecruitButton, startRecruit } from "./discordRecruit.service"; // /내전모집 + 모집 버튼
 import { handleMatchButton, handleRateInteraction, parseRateCustomId } from "./discordMatch.service"; // 팀·결과 카드 버튼 + 매너 평가
-import { setNotifyChannel } from "./discordNotifyChannel"; // /알림채널
+import { rememberFirstChannel, setNotifyChannel } from "./discordNotifyChannel"; // /알림채널 + 안 정했으면 자동 지정
 import { respondWithinDeadline } from "./discordDeferred"; // 3초 제한 안전장치(늦으면 미뤘다가 전달)
 import { refreshCardSoon, trackCard } from "./discordCardSync"; // 응답이 내전 카드면 메시지 위치 기록(웹에서 바뀌면 봇이 고침)
 import {
@@ -96,6 +96,7 @@ export async function handleInteraction(req: Request, res: Response, next: NextF
     await respondWithinDeadline(res, body, async () => {
       const response = await routeInteraction(body);
       trackCard(body, response);
+      void rememberFirstChannel(body, response);
       return response;
     });
   } catch (err) {

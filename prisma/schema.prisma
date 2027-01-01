@@ -223,7 +223,7 @@ model Group {
   // 디스코드 슬래시 명령어(/티어표 등)가 "이 명령어를 보낸 디스코드 서버가 어느
   // 그룹인지" 찾는 데 씀(2026-09-18 도입).
   discordGuildId String? @unique @map("discord_guild_id")
-  // 봇이 알림·결과 카드를 올릴 채널(/알림채널로 지정, 2026-12-28). null이면 알림을 안 보냄.
+  // 봇이 알림·결과 카드를 올릴 채널(/알림채널로 지정하거나, 비어 있으면 봇을 처음 쓴 채널). null이면 알림을 안 보냄.
   discordChannelId String? @map("discord_channel_id")
   createdAt  DateTime @default(now()) @map("created_at")
 
