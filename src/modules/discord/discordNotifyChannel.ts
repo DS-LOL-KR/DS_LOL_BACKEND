@@ -1,7 +1,8 @@
 import { prisma } from "../../config/prisma"; // groups.discord_channel_id 저장
 import { ephemeral, resolveGroupMember } from "./discordContext"; // 누른 사람 확인 + 본인만 보이는 안내
 import { EMBED_COLOR } from "../../lib/discordEmbeds"; // 안내 카드 색
-import type { DiscordInteraction, DiscordInteractionResponse } from "./discord.types";
+import { logger } from "../../lib/logger"; // 자동 지정 실패를 남기기 위해 사용
+import { DISCORD_EPHEMERAL_FLAG, type DiscordInteraction, type DiscordInteractionResponse } from "./discord.types";
 
 // /알림채널 — 명령어를 친 채널을 그룹의 알림 채널로 지정(2026-12-28).
 // 예전엔 웹후크 URL을 복사해 웹에 붙여넣어야 했고, 디스코드에서 웹후크가 지워지면 알림이 조용히 끊겼음.
@@ -53,4 +54,22 @@ export async function setNotifyChannel(
       ],
     },
   };
+}
+
+// 알림 채널을 아직 안 정한 그룹이면, 봇을 쓴 채널(모집 글, 명령어, 카드 버튼)을 알림 채널로 자동 지정(2027-01-01).
+// /알림채널이 있는 줄 몰라서 내전을 하는 그룹 세 곳 모두 비어 있었고, 웹에서 끝낸 판은 [매너 평가] 버튼이 안 떴음.
+// 비어 있을 때만 채워서 그룹장이 정한 채널은 안 바뀜. 봇이 글을 못 쓰는 채널은 건너뜀.
+// 응답을 늦추지 않게 await 없이 부르므로 에러는 여기서 삼킴.
+export async function rememberFirstChannel(body: DiscordInteraction, response: DiscordInteractionResponse): Promise<void> {
+  if (!body.guild_id || !body.channel_id || !body.app_permissions) return;
+  if (response.type === 1 || (response.data?.flags ?? 0) & DISCORD_EPHEMERAL_FLAG) return; // 나만 보이는 안내는 제외
+  if (missingPermissions(body.app_permissions).length > 0) return;
+  try {
+    await prisma.group.updateMany({
+      where: { discordGuildId: body.guild_id, discordChannelId: null },
+      data: { discordChannelId: body.channel_id },
+    });
+  } catch (err) {
+    logger.error("Failed to set notify channel", { message: err instanceof Error ? err.message : String(err) });
+  }
 }
