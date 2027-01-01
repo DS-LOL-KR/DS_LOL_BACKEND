@@ -13,6 +13,7 @@ import {
   resolveQueueType,
   type RiotMatchParticipant,
 } from "./riot.client"; // 실제 라이엇 API 호출
+import { createRiotResumeQueue, type ResumeJob } from "./riotResumeQueue"; // 라이엇 한도에 걸린 계정을 나중에 이어서 받는 줄
 import { getChampionNameMap } from "./championData"; // championId -> 한글 챔피언 이름
 import { logger } from "../../lib/logger"; // 서버 시작 시 MMR 재계산(backfillOutdatedMmr) 결과 기록
 import {
@@ -28,11 +29,12 @@ import {
   CURRENT_MMR_VERSION,
   MIN_COUNTED_GAME_SECONDS,
 } from "../../lib/mmr"; // internal_mmr 재합산 공식 + 공식 버전 (matches.service.ts와 공유)
-import type {
-  CreateGameAccountInput,
-  ListMatchHistoryQuery,
-  SyncMatchHistoryInput,
-  UpdatePreferredPositionInput,
+import {
+  MAX_SYNC_MATCH_COUNT,
+  type CreateGameAccountInput,
+  type ListMatchHistoryQuery,
+  type SyncMatchHistoryInput,
+  type UpdatePreferredPositionInput,
 } from "./game-accounts.schema";
 
 // 챔피언 숙련도는 화면에 몇 개 보여주는 용도라 전체(많으면 170개)를 다 저장할
@@ -346,6 +348,56 @@ async function refreshGameNickname(account: { id: number; puuid: string; gameNic
   }
 }
 
+// 이어받기 줄에서 계정 하나를 처리 — 티어를 먼저 받아야 전적이 늦어져도 팀 구성에 실력이 반영됨
+async function resumeAccount(job: ResumeJob): Promise<void> {
+  const account = await prisma.gameAccount.findUnique({ where: { id: job.gameAccountId } });
+  if (!account) return; // 기다리는 동안 연동을 해제함
+  if (!job.refreshed) {
+    await performRefresh(account);
+    job.refreshed = true;
+  }
+  await performMatchHistorySync(account, job.matchCount);
+}
+
+const resumeQueue = createRiotResumeQueue(resumeAccount);
+
+const isRateLimited = (err: unknown): err is AppError => err instanceof AppError && err.statusCode === 429;
+
+// 한도에 걸렸으면 줄에 세우고, 기다리면 된다는 안내로 바꿔서 던짐. 그 밖의 에러는 그대로 던짐.
+// 연동 직후 티어에서 막히면 프론트가 전적 동기화를 부르지 않아서, 어느 쪽에서 막혀도 둘 다 이어서 받음.
+async function resumeLaterIfRateLimited<T>(gameAccountId: number, call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (!isRateLimited(err)) throw err;
+    resumeQueue.add(gameAccountId, MAX_SYNC_MATCH_COUNT, err);
+    throw new AppError(429, "요청이 몰려 전적을 바로 불러오지 못했습니다. 몇 분 안에 자동으로 이어서 불러옵니다.", {
+      ...(err.details as object),
+      queued: true,
+    });
+  }
+}
+
+// 재시작하면 줄이 사라지므로, 서버가 뜰 때 다 못 받은 계정을 DB에서 찾아 다시 세움 — 티어를 한 번도 못 받았거나,
+// 연동한 지 하루가 안 됐는데 전적이 하나도 없는 계정. 그 밖에 덜 받은 전적은 밤 12시 자동 갱신이 채움.
+export async function resumeUnfinishedAccounts(): Promise<number> {
+  const unfinished = await prisma.gameAccount.findMany({
+    where: {
+      game: { code: "LOL" },
+      OR: [
+        { stats: null },
+        { stats: { refreshedAt: null } },
+        { createdAt: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) }, matchHistoryParticipants: { none: {} } },
+      ],
+    },
+    select: { id: true },
+    orderBy: { id: "asc" },
+  });
+  for (const { id } of unfinished) resumeQueue.add(id, MAX_SYNC_MATCH_COUNT);
+  if (unfinished.length > 0) logger.info("Resuming unfinished Riot accounts", { count: unfinished.length });
+  return unfinished.length;
+}
+
 // 기능명세서: "전적 자동 갱신" — "사용자가 직접 갱신할 수 있게 버튼 하나 만들 계획"
 // API 명세서: POST /game-accounts/:id/refresh (수동 버튼 쪽)
 // 본인 계정이 아니어도 같은 그룹 멤버면 호출 가능 — 다른 사람 프로필에서도
@@ -354,10 +406,12 @@ export async function refreshGameAccountStats(requesterId: number, gameAccountId
   const account = await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
   assertLolAccount(account);
   if (claimManualRiotCall("refresh", gameAccountId)) {
-    return releaseClaimOnFailure("refresh", gameAccountId, async () => {
-      const [stats] = await Promise.all([performRefresh(account), refreshGameNickname(account)]);
-      return stats;
-    });
+    return releaseClaimOnFailure("refresh", gameAccountId, () =>
+      resumeLaterIfRateLimited(gameAccountId, async () => {
+        const [stats] = await Promise.all([performRefresh(account), refreshGameNickname(account)]);
+        return stats;
+      }),
+    );
   }
   // 쿨다운 중이면 라이엇을 안 부르고 마지막으로 받아둔 값을 그대로 돌려줌
   return prisma.userGameStat.findUnique({ where: { gameAccountId } });
@@ -443,6 +497,7 @@ export interface GroupRefreshResult {
   total: number;
   succeeded: number;
   skipped: number;
+  queued: number; // 라이엇 한도에 걸려 이어받기 줄에 세운 계정 — 몇 분 안에 자동으로 받음(failed에는 안 들어감)
   failed: number;
   errors: Array<{ gameAccountId: number; message: string }>;
 }
@@ -479,10 +534,10 @@ async function runGroupRefresh(groupId: number, gameId: number): Promise<GroupRe
   // 측정) 워커 GROUP_REFRESH_CONCURRENCY개가 큐에서 하나씩 꺼내 동시에 처리함.
   // 초당 20건 한도는 riot.client.ts의 공용 제한이 지켜서 워커 사이에 따로 지연을 안 둠.
   // 2분당 100건 한도는 동시성과 무관 — 한 번 429가 나면 남은 계정은 호출해봐야 전부 429라
-  // 더 꺼내지 않고 errors에 "건너뜀"으로 넣음. 이미 받은 매치는 다음 갱신 때 다시 안 받으니,
-  // 잠시 후 다시 누르면 이어서 진행됨.
+  // 더 꺼내지 않고 이어받기 줄에 세움. 이미 받은 매치는 다시 안 받음.
   let next = 0;
-  let rateLimited = false;
+  let queued = 0;
+  let rateLimited: AppError | null = null;
   const worker = async () => {
     while (next < pending.length && !rateLimited) {
       const account = pending[next++];
@@ -491,7 +546,12 @@ async function runGroupRefresh(groupId: number, gameId: number): Promise<GroupRe
         await performRefresh(account);
         succeeded += 1;
       } catch (err) {
-        if (err instanceof AppError && err.statusCode === 429) rateLimited = true;
+        if (isRateLimited(err)) {
+          rateLimited = err;
+          resumeQueue.add(account.id, GROUP_SYNC_MATCH_COUNT, err);
+          queued += 1;
+          continue;
+        }
         errors.push({
           gameAccountId: account.id,
           message: err instanceof Error ? err.message : String(err),
@@ -502,10 +562,11 @@ async function runGroupRefresh(groupId: number, gameId: number): Promise<GroupRe
   await Promise.all(Array.from({ length: GROUP_REFRESH_CONCURRENCY }, worker));
 
   for (const account of pending.slice(next)) {
-    errors.push({ gameAccountId: account.id, message: "라이엇 API 요청 한도를 넘어 건너뛰었습니다. 잠시 후 다시 시도해 주세요." });
+    resumeQueue.add(account.id, GROUP_SYNC_MATCH_COUNT, rateLimited);
+    queued += 1;
   }
 
-  return { total: accounts.length, succeeded, skipped, failed: errors.length, errors };
+  return { total: accounts.length, succeeded, skipped, queued, failed: errors.length, errors };
 }
 
 // 같은 라인(teamPosition) 상대(다른 팀)와 KDA/분당CS/분당딜량을 비교해 -50~50
@@ -539,7 +600,9 @@ export async function syncMatchHistory(requesterId: number, gameAccountId: numbe
   const account = await findAccessibleGameAccountOrThrow(requesterId, gameAccountId);
   assertLolAccount(account);
   if (claimManualRiotCall("sync", gameAccountId)) {
-    return releaseClaimOnFailure("sync", gameAccountId, () => performMatchHistorySync(account, input.count));
+    return releaseClaimOnFailure("sync", gameAccountId, () =>
+      resumeLaterIfRateLimited(gameAccountId, () => performMatchHistorySync(account, input.count)),
+    );
   }
   // 쿨다운 중 — 응답 모양은 그대로 두고 새로 받은 매치 0개 + 현재 라인 기록을 돌려줌
   return {
@@ -578,7 +641,9 @@ export async function performMatchHistorySync(
   // allSettled: 일부가 429 등으로 실패해도 받아온 매치는 저장하고 나서 에러를 던짐 —
   // 저장된 매치는 다음 동기화 때 다시 안 받으니 재시도하면 이어서 진행됨.
   const fetched = await Promise.allSettled(newMatchIds.map((matchId) => fetchMatchById(matchId)));
-  const firstFailure = fetched.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  const failures = fetched.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+  // 한도 초과가 섞여 있으면 그걸 던져야 이어받기 줄에 세워짐
+  const firstFailure = failures.find((r) => isRateLimited(r.reason)) ?? failures[0];
 
   let syncedCount = 0;
   for (const result of fetched) {
