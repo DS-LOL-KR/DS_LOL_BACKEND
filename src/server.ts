@@ -2,7 +2,7 @@ import type { Server } from "node:http"; // 종료할 때 닫을 HTTP 서버 타
 import { app } from "./app"; // 라우터/미들웨어가 다 붙어있는 완성된 Express 앱 인스턴스
 import { env } from "./config/env"; // 실행에 필요한 PORT, NODE_ENV 등 환경변수
 import { prisma } from "./config/prisma"; // 종료할 때 DB 연결을 닫기 위해 사용
-import { backfillOutdatedMmr } from "./modules/game-accounts/game-accounts.service"; // MMR 공식이 바뀌었으면 예전 버전 계정을 DB 기록으로 다시 계산
+import { backfillOutdatedMmr, resumeUnfinishedAccounts } from "./modules/game-accounts/game-accounts.service"; // MMR 공식이 바뀐 계정 재계산 + 라이엇 한도로 덜 받은 계정 이어받기
 import { syncDiscordCommandsOnStartup } from "./modules/discord/discordCommands"; // 디스코드 슬래시 명령어 목록을 코드와 자동으로 맞춤
 import { scheduleNightlyMatchSync } from "./jobs/nightlyMatchSync"; // 매일 밤 12시 새 전적 자동 불러오기
 import { logger } from "./lib/logger"; // 시작/종료와 놓친 비동기 에러(unhandled rejection)를 남기기 위해 사용
@@ -66,7 +66,12 @@ async function start(): Promise<void> {
 
   void syncDiscordCommandsOnStartup();
   // 운영에서만 — 개발 서버까지 돌면 같은 라이엇 키 한도를 두 배로 씀
-  if (env.NODE_ENV === "production") scheduleNightlyMatchSync();
+  if (env.NODE_ENV === "production") {
+    scheduleNightlyMatchSync();
+    resumeUnfinishedAccounts().catch((err) =>
+      logger.error("Riot resume on startup failed", { message: err instanceof Error ? err.message : String(err) }),
+    );
+  }
 }
 
 void start();

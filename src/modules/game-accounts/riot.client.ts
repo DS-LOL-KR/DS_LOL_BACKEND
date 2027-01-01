@@ -36,8 +36,7 @@ useRiotProxy(riotHttp);
 // 호출부마다 sleep(60), 워커마다 500ms 지연을 둬서 맞췄는데, 그러면 매치 상세를 동시에
 // 받을 수가 없었음(프록시가 LA 경유라 호출당 0.3~0.6초, 2026-11-02 측정). 최근 1초 안에
 // 시작한 요청이 이만큼이면 자리가 날 때까지 기다림. 요청 시작 시각과 라이엇 도착 시각이
-// 조금씩 어긋나서 20이 아니라 여유를 둠. 2분당 100건 한도는 여기서 막지 않음(기다리면
-// 응답이 최대 2분 늦어지므로 429로 바로 알려주는 쪽을 택함).
+// 조금씩 어긋나서 20이 아니라 여유를 둠. 2분당 100건 한도는 아래 claimLongWindow가 봄.
 const RIOT_MAX_REQUESTS_PER_SECOND = 18;
 const recentRequestStartTimes: number[] = [];
 
@@ -55,7 +54,42 @@ export async function waitForRiotRateLimit(): Promise<void> {
   }
 }
 
+// 2분당 100건 한도 — 연동 한 번에 매치가 최대 21건이라 서너 명이면 한도가 찼고, 그 뒤 사람은 계정 조회부터 막혀
+// 연동 자체가 안 됐음(2027-01-02). 그래서 매치 조회는 한도의 80%까지만 쓰고, 나머지는 계정·티어 조회 몫으로 남김.
+// 매치 몫을 다 쓰면 라이엇을 부르지 않고 바로 429를 던짐 → 호출한 쪽이 이어받기 줄(riotResumeQueue)에 세움.
+// 한도는 라이엇 서버 주소(kr/asia)마다 따로라 주소별로 셈. 값은 응답 헤더로 알아내서 정식 키로 바꿔도 안 고쳐도 됨.
+const MATCH_SHARE = 0.8;
+// 다시 부르라고 알려줄 시각은 한 계정이 통째로(목록 1 + 매치 20) 들어갈 자리가 날 때 — 한 자리만 나자마자 부르면
+// 매치 목록만 받고 또 막히기를 반복함.
+const ROOM_FOR_ONE_ACCOUNT = 21;
+let longWindow = { limit: 100, ms: 120_000 };
+const longWindowCalls = new Map<string, number[]>();
+
+export function claimLongWindow(url: string, now = Date.now()): void {
+  const { host, pathname } = new URL(url);
+  const calls = (longWindowCalls.get(host) ?? []).filter((at) => now - at < longWindow.ms);
+  longWindowCalls.set(host, calls);
+  const matchLimit = Math.floor(longWindow.limit * MATCH_SHARE);
+  if (pathname.startsWith("/lol/match/") && calls.length >= matchLimit) {
+    const lastToExpire = Math.min(calls.length - 1, calls.length - matchLimit + ROOM_FOR_ONE_ACCOUNT - 1);
+    const freeAt = calls[lastToExpire] + longWindow.ms;
+    throw new AppError(429, "라이엇 API 요청 한도를 넘었습니다. 잠시 후 다시 시도해 주세요.", {
+      retryAfterSeconds: Math.ceil((freeAt - now) / 1000),
+    });
+  }
+  calls.push(now);
+}
+
+// "20:1,100:120"(횟수:초) 중 가장 긴 구간
+export function learnLongWindow(header: unknown): void {
+  if (typeof header !== "string") return;
+  const windows = header.split(",").map((part) => part.split(":").map(Number));
+  const [limit, seconds] = windows.reduce((a, b) => (b[1] > a[1] ? b : a));
+  if (limit > 0 && seconds > 0) longWindow = { limit, ms: seconds * 1000 };
+}
+
 riotHttp.interceptors.request.use(async (config) => {
+  claimLongWindow(config.url ?? "");
   await waitForRiotRateLimit();
   return config;
 });
@@ -90,7 +124,10 @@ export function toRiotAppError(err: unknown): unknown {
   return new AppError(502, "라이엇 서버가 응답하지 않습니다. 잠시 후 다시 시도해 주세요.");
 }
 
-riotHttp.interceptors.response.use(undefined, (err) => Promise.reject(toRiotAppError(err)));
+riotHttp.interceptors.response.use((response) => {
+  learnLongWindow(response.headers["x-app-rate-limit"]);
+  return response;
+}, (err) => Promise.reject(toRiotAppError(err)));
 
 export interface RiotAccount {
   puuid: string;
