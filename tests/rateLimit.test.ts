@@ -55,6 +55,16 @@ describe("rate limit", () => {
     expect((await request(app).post("/api/discord/interactions").send({ type: 1 })).status).toBe(401);
   }, 30_000); // 요청 301번 — 느린 CI 러너에서도 넉넉하게
 
+  it("lets about 50 people on one network log in within 10 minutes", async () => {
+    const app = serve();
+    const start = () => request(app).get("/api/auth/google").redirects(0);
+    const statuses = await hit(100, start);
+    expect(statuses).not.toContain(429);
+    const blocked = await start();
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.message).toContain("로그인 시도가 너무 많아요");
+  }, 30_000);
+
   it("limits uploaded photos to 300 a minute per user, separately from the API", async () => {
     env.CLIENT_IP_HEADER = "cf-connecting-ip";
     const app = serve();
